@@ -16,7 +16,10 @@
 //   interface.fit_points         markers in the fit of sigma at a crossing     default 7 (2D), 16 (3D)
 //   interface.slope_fit_points   crossings in the fit of a trace's tangential derivative
 //                                                                              default 7 (2D), 16 (3D)
-//   interface.fit_weight_power   the fits weigh a point by 1 / distance^power  default 4
+//   interface.fit_weight_power   the marker fit weighs a marker by 1 / distance^power
+//                                                                              default 4
+//   interface.slope_fit_weight_power   the same, for the slope fit over crossings
+//                                                                              default 0
 //   interface.gmres_tol          relative tolerance of the solve for sigma     default 1e-10
 //   interface.gmres_max_iter     iterations allowed                            default 500
 //   interface.gmres_restart      Krylov vectors kept between restarts          default 60
@@ -40,6 +43,12 @@ struct SharpInterfaceConfig
     // for a single-layer (first-kind) operator, and GMRES needs a few dozen iterations
     amrex::Real fit_weight_power = 4.0;
 
+    // the slope fit is the opposite case: it differentiates a trace that is smooth along the
+    // surface, and its errors enter the Neumann rows directly, so it should smooth. Unweighted it
+    // gives clean second order to 1024^2; with the marker fit's weights it differentiated between
+    // crossings that nearly coincide where the interface grazes a node, and sigma spiked there
+    amrex::Real slope_fit_weight_power = 0.0;
+
     // the Galerkin system is of the first kind: its residual underestimates the error in sigma by
     // a factor ~ 1/h, so the tolerance must sit well below the discretization error (1e-6 leaves
     // phi stuck near 1e-5 on a 256^2 grid)
@@ -62,6 +71,7 @@ struct SharpInterfaceConfig
         pp.query("fit_points", fit_points);
         pp.query("slope_fit_points", slope_fit_points);
         pp.query("fit_weight_power", fit_weight_power);
+        pp.query("slope_fit_weight_power", slope_fit_weight_power);
         pp.query("gmres_tol", gmres_tol);
         pp.query("gmres_max_iter", gmres_max_iter);
         pp.query("gmres_restart", gmres_restart);

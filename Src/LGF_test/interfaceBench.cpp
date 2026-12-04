@@ -4,7 +4,8 @@
 amrex::Vector<InterfaceTestCase> interfaceCatalogue()
 {
     return {
-        {"dirichlet_constant", InterfaceCase::dirichlet_constant, "phi = 1 on a circle (sphere), f = 0: the capacitor"}
+        {"dirichlet_constant", InterfaceCase::dirichlet_constant, "phi = 1 on a circle (sphere), f = 0: the capacitor"},
+        {"neumann_constant",   InterfaceCase::neumann_constant,   "dphi/dn = 1 on a circle (sphere), f = 0: a uniform source"}
     };
 }
 

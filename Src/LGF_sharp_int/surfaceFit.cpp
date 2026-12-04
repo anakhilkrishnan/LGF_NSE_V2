@@ -119,7 +119,7 @@ namespace
 
 bool surfaceFitWeights(const amrex::Real* x0, const amrex::Real tangent[SHARP_N_TANGENT][AMREX_SPACEDIM],
                        const amrex::Vector<const amrex::Real*>& src, amrex::Real h, amrex::Real weight_power,
-                       amrex::Vector<amrex::Real>& value,
+                       amrex::Real weight_floor, amrex::Vector<amrex::Real>& value,
                        amrex::Array<amrex::Vector<amrex::Real>, SHARP_N_TANGENT>& slope)
 {
     constexpr int nb = SURFACE_FIT_N_BASIS;
@@ -135,7 +135,7 @@ bool surfaceFitWeights(const amrex::Real* x0, const amrex::Real tangent[SHARP_N_
     {
         amrex::Real r2 = 0.0;
         for (int d = 0; d < AMREX_SPACEDIM; ++d) { r2 += (src[k][d] - x0[d]) * (src[k][d] - x0[d]); }
-        w[k] = std::pow(std::sqrt(r2) / h + 1.0e-3, -weight_power);
+        w[k] = std::pow(std::sqrt(r2) / h + weight_floor, -weight_power);
 
         amrex::Real s[SHARP_N_TANGENT];
         for (int t = 0; t < SHARP_N_TANGENT; ++t)

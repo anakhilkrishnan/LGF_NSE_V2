@@ -49,7 +49,7 @@ plot_prefix = "./Results/plt"
 # ---- sharp-interface bench (see Src/LGF_test/InterfaceBench.H and Src/LGF_sharp_int)
 # yes: run the interface bench instead of the suite above; the interface.* entries are its own
 simulate_interface = no
-# dirichlet_constant, or all
+# dirichlet_constant neumann_constant, or all
 interface.cases = all
 # grids of the convergence study, cells per direction over interface.domain_lo ... domain_hi
 interface.n_cells = 64 128 256

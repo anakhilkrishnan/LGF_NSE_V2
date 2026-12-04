@@ -90,11 +90,35 @@ amrex::Real dirichletConstantDensity () noexcept
 }
 
 // ---------------------------------------------------------------------------
+// neumann_constant: dphi/dn = h0 = 1 on the circle (sphere), f = 0. A uniform source:
+//   2D  phi = h0 R ln(r)              Q = 2 pi R h0 follows, c = 0 is given
+//   3D  phi = -h0 R^2 / r
+// and sigma = h0 (inside, phi continues as the constant phi(R))
+// ---------------------------------------------------------------------------
+namespace lgf_interface
+{
+    static constexpr amrex::Real NEUMANN_FLUX = 1.0;
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+amrex::Real neumannConstantSolution (amrex::Real x, amrex::Real y, amrex::Real z) noexcept
+{
+    using namespace lgf_interface;
+    const amrex::Real r = holeDistance(x, y, z);
+#if (AMREX_SPACEDIM == 2)
+    return NEUMANN_FLUX * RADIUS * std::log(r);
+#else
+    return -NEUMANN_FLUX * RADIUS * RADIUS / r;
+#endif
+}
+
+// ---------------------------------------------------------------------------
 // The cases, by id, and the dispatch functions
 // ---------------------------------------------------------------------------
 enum class InterfaceCase : int
 {
-    dirichlet_constant = 0
+    dirichlet_constant = 0,
+    neumann_constant
 };
 
 // what the 2D solve is told about the far field (see the top of this file)
@@ -122,16 +146,24 @@ amrex::Real interfaceSDF (InterfaceCase interface_case, int id, amrex::Real x, a
 
 inline BoundaryType interfaceBoundaryType (InterfaceCase interface_case, int id) noexcept
 {
-    amrex::ignore_unused(interface_case, id);
-    return BoundaryType::dirichlet;
+    amrex::ignore_unused(id);
+    switch (interface_case)
+    {
+        case InterfaceCase::neumann_constant: return BoundaryType::neumann;
+        default:                              return BoundaryType::dirichlet;
+    }
 }
 
 // g on a Dirichlet interface, h = dphi/dn on a Neumann one
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 amrex::Real interfaceBoundaryValue (InterfaceCase interface_case, int id, amrex::Real x, amrex::Real y, amrex::Real z) noexcept
 {
-    amrex::ignore_unused(interface_case, id, x, y, z);
-    return 1.0;
+    amrex::ignore_unused(id, x, y, z);
+    switch (interface_case)
+    {
+        case InterfaceCase::neumann_constant: return lgf_interface::NEUMANN_FLUX;
+        default:                              return 1.0;
+    }
 }
 
 // f outside the holes; its value inside them is never read
@@ -147,7 +179,8 @@ amrex::Real interfaceExactSolution (InterfaceCase interface_case, amrex::Real x,
 {
     switch (interface_case)
     {
-        default: return dirichletConstantSolution(x, y, z);
+        case InterfaceCase::neumann_constant: return neumannConstantSolution(x, y, z);
+        default:                              return dirichletConstantSolution(x, y, z);
     }
 }
 
@@ -158,7 +191,8 @@ amrex::Real interfaceExactDensity (InterfaceCase interface_case, int id, amrex::
     amrex::ignore_unused(id, x, y, z);
     switch (interface_case)
     {
-        default: return dirichletConstantDensity();
+        case InterfaceCase::neumann_constant: return lgf_interface::NEUMANN_FLUX;
+        default:                              return dirichletConstantDensity();
     }
 }
 
@@ -168,6 +202,9 @@ inline InterfaceFarField interfaceFarField (InterfaceCase interface_case) noexce
     InterfaceFarField far_field;
     switch (interface_case)
     {
+        case InterfaceCase::neumann_constant:
+            far_field.constant = 0.0;
+            break;
         default:
             far_field.charge = 1.0;
             far_field.exact_constant = 1.0 - std::log(RADIUS) / (2.0 * PI);

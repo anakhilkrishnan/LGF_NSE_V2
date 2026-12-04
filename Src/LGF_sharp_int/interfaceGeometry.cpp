@@ -258,7 +258,8 @@ namespace
     // rows of a fit at every crossing through its n_fit nearest points of bins (same interface):
     // the value rows into value, the slope rows into slope (either may be null)
     void buildCrossingFits(const amrex::Vector<CrossingPoint>& crossings, const PointBins& bins, int n_fit,
-                           amrex::Real weight_power, amrex::Real h, const std::string& what, SparseRows* value,
+                           amrex::Real weight_power, amrex::Real weight_floor, amrex::Real h,
+                           const std::string& what, SparseRows* value,
                            amrex::Vector<SparseRows>* slope)
     {
         const int n_crossing = static_cast<int>(crossings.size());
@@ -277,7 +278,7 @@ namespace
 
             amrex::Vector<const amrex::Real*> src;
             for (int index : nb) { src.push_back(bins.position(index)); }
-            if (!surfaceFitWeights(cp.position, cp.tangent, src, h, weight_power, w_value, w_slope))
+            if (!surfaceFitWeights(cp.position, cp.tangent, src, h, weight_power, weight_floor, w_value, w_slope))
             {
                 amrex::Abort("InterfaceGeometry: the " + what + " near the crossing at node "
                              + std::to_string(cp.low_node[0]) + ", ... of interface " + std::to_string(cp.interface_id)
@@ -552,13 +553,16 @@ void InterfaceGeometry::buildFits()
 
     PointBins marker_bins(bin_width);
     for (const MarkerPoint& mp : h_markers) { marker_bins.insert(mp.position, mp.interface_id); }
-    buildCrossingFits(h_crossings, marker_bins, config.fit_points, config.fit_weight_power, h, "markers",
+    // markers are at least marker_spacing apart, so the marker fit may weigh its nearest marker
+    // almost without bound; crossings can nearly coincide (where an interface grazes a node), so
+    // the slope fit caps its weights at one cell
+    buildCrossingFits(h_crossings, marker_bins, config.fit_points, config.fit_weight_power, 1.0e-3, h, "markers",
                       &marker_to_crossing, &marker_to_crossing_slope);
     crossing_to_marker = marker_to_crossing.transpose();
 
     PointBins crossing_bins(bin_width);
     for (const CrossingPoint& cp : h_crossings) { crossing_bins.insert(cp.position, cp.interface_id); }
-    buildCrossingFits(h_crossings, crossing_bins, config.slope_fit_points, config.fit_weight_power, h, "crossings",
+    buildCrossingFits(h_crossings, crossing_bins, config.slope_fit_points, config.slope_fit_weight_power, 1.0, h, "crossings",
                       nullptr, &crossing_slope);
 }
 
