@@ -4,8 +4,25 @@ int main(int argc, char* argv[])
 {
     amrex::Initialize(argc,argv);
 
-    amrex::Print() << "Launching test run for LGF Core...\n";
-    const int n_fail = extendedMain();
+    // simulate_interface = yes runs the sharp-interface bench (InterfaceBench.H) instead of the
+    // Poisson suite; the interface.* inputs belong to it
+    std::string simulate_interface = "no";
+    {
+        amrex::ParmParse pp;
+        pp.query("simulate_interface", simulate_interface);
+    }
+
+    int n_fail = 0;
+    if (isInputEnabled(simulate_interface, "simulate_interface"))
+    {
+        amrex::Print() << "Launching sharp-interface test run for LGF Core...\n";
+        n_fail = runInterfaceBench();
+    }
+    else
+    {
+        amrex::Print() << "Launching test run for LGF Core...\n";
+        n_fail = extendedMain();
+    }
 
     amrex::Finalize();
 
@@ -83,4 +100,13 @@ int extendedMain()
     for (const CaseResult& result : results) { n_fail += result.is_pass ? 0 : 1; }
 
     return n_fail;
+}
+
+bool isInputEnabled(const std::string& value, const std::string& name)
+{
+    if (value == "yes" || value == "true" || value == "1") { return true; }
+    if (value == "no" || value == "false" || value == "0") { return false; }
+
+    amrex::Abort(name + " = '" + value + "' must be yes or no");
+    return false;
 }

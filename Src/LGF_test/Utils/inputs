@@ -45,3 +45,19 @@ compare_MLMG = false
 
 write_plot = true
 plot_prefix = "./Results/plt"
+
+# ---- sharp-interface bench (see Src/LGF_test/InterfaceBench.H and Src/LGF_sharp_int)
+# yes: run the interface bench instead of the suite above; the interface.* entries are its own
+simulate_interface = no
+# dirichlet_constant, or all
+interface.cases = all
+# grids of the convergence study, cells per direction over interface.domain_lo ... domain_hi
+interface.n_cells = 64 128 256
+interface.domain_lo = -1.0 -1.0 -1.0
+interface.domain_hi = 1.0 1.0 1.0
+# every error must converge at least this fast between successive grids
+interface.min_order = 1.8
+# geometry and markers (Src/LGF_sharp_int/SharpInterfaceConfig.H for the rest)
+interface.levelset_degree = 3
+interface.marker_spacing = 1.5
+interface.band_width = 1.0

@@ -5,9 +5,12 @@ add_executable(lgfpoisson
                 residualCheck.cpp
                 tagSource.cpp
                 testSuite.cpp
+                interfaceBench.cpp
                 MyFunctions.H
                 SourceField.H
-                TestSuite.H)
+                TestSuite.H
+                InterfaceConditions.H
+                InterfaceBench.H)
 
 if(AMReX_GPU_BACKEND STREQUAL "CUDA")
     setup_target_for_cuda_compilation(lgfpoisson)
@@ -18,7 +21,7 @@ if(AMReX_OMP)
 endif()
 
 target_include_directories(lgfpoisson PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(lgfpoisson PRIVATE LGF_core_lib AMReX::amrex)
+target_link_libraries(lgfpoisson PRIVATE LGF_core_lib LGF_sharp_int_lib AMReX::amrex)
 
 # Direct the binary to Exec/LGF_test
 set_target_properties(lgfpoisson PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${BUILD_PARENT_DIR}/LGF_test")

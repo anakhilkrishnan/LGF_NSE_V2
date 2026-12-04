@@ -45,8 +45,10 @@
 //   - transport by strain + rotation, reinitialized every step for 95 steps: zero-set error
 //     6e-3 dx max, 3.5e-4 dx mean (no reinitialization: 1.2e-3 / 1.4e-4; every step without
 //     the correction: 3.2e-2 / 4.3e-3).
-
-#if (AMREX_SPACEDIM == 3)
+//
+// The constants and lagrangeWeights() below do not depend on the dimension and are
+// shared with the 2D closest point of LGF_sharp_int (LevelSetSampling.H); the
+// interpolant and the closest point themselves are 3D only.
 
 inline constexpr int REINIT_N_PROJ = 4;                    // projection steps from the cell centre
 inline constexpr int REINIT_N_NEWTON = 4;                  // constrained Newton steps
@@ -101,6 +103,8 @@ void lagrangeWeights(amrex::Real t, amrex::Real w[P], amrex::Real dw[P], amrex::
         d2w[k] = d2 / denom;
     }
 }
+
+#if (AMREX_SPACEDIM == 3)
 
 // value, gradient and Hessian (xx, yy, zz, xy, xz, yz) of the interpolant at a point
 struct InterpValue

@@ -22,9 +22,13 @@
 #include <LGFSolverFactory.H>
 #include <SourceField.H>
 #include <TestSuite.H>
+#include <InterfaceBench.H>
 
 // runs the test suite; returns the number of failed (case, index type) runs
 int extendedMain();
+
+// a yes/no input: yes, true or 1, and no, false or 0; anything else aborts naming the input
+bool isInputEnabled(const std::string& value, const std::string& name);
 
 // tags the boxes of phi holding |phi| > tag_thresh * max|phi|; tag_ba is cell centred
 void tagSource(amrex::BoxArray& tag_ba, const amrex::MultiFab& phi, const amrex::Real tag_thresh);

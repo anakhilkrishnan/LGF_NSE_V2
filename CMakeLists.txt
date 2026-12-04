@@ -82,8 +82,10 @@ FetchContent_MakeAvailable(amrex_code)
 cmake_path(GET CMAKE_BINARY_DIR PARENT_PATH BUILD_PARENT_DIR)
 
 
-# the shared LGF library, then whichever executables were asked for
+# the shared LGF library and the sharp-interface solve built on it, then whichever executables
+# were asked for
 add_subdirectory(Src/LGF_core)
+add_subdirectory(Src/LGF_sharp_int)
 
 if(LGF_BUILD_NSE)
   add_subdirectory(Src/NSE_core)
