@@ -48,9 +48,6 @@ class SparseRows
 
         // the transpose, built on the host
         SparseRows transpose() const;
-
-        // largest sum of |entries| over the rows: the infinity norm
-        amrex::Real normInf() const;
 };
 
 #endif

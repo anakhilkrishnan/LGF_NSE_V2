@@ -1,3 +1,51 @@
+# Sharp-interface Poisson solve (`Src/LGF_sharp_int`)
+
+December 2026, branch `feat/sharp-interface` (from `feat/SDF`), written by Claude. It adds
+holes with Dirichlet or Neumann conditions inside the free-space Poisson solve, with the
+LGF machinery left as it was. See the README section "Sharp interfaces".
+
+## Commits
+
+1. Interface geometry: crossings, markers and surface fits, in 2D and 3D, plus the geometry
+   bench. `InterfaceReinit.H`: the dimension-independent `REINIT_*` constants and
+   `lagrangeWeights()` move out of the 3D guard; nothing else in `NSE_core` changes.
+2. 2D Dirichlet solve: jump corrections, `amrex::GMRES` for sigma, `VolumeSolver` with the
+   LGF behind it, and the 2D far-field constant.
+3. `MLMGVolumeSolver`, to check the interface code without the LGF.
+4. 2D Neumann.
+5. Arbitrary conditions: table-driven cases (varying data, sources, two holes) and
+   per-interface row scaling.
+6. Cubic one-sided trace (`interface.trace_points = 4`) and the bench's pass criterion.
+7. 3D validation of every case.
+8. Documentation.
+
+## Departures from the Python prototype, and why
+
+- **The marker fit is weighted by distance^-4.** The prototype's unweighted quadratic fit
+  averaged away sigma patterns on the scale of the marker spacing. The Galerkin matrix was then
+  nearly singular (condition number ~1e5 at 100 markers), GMRES stalled, and sigma did not
+  converge even when phi did. The prototype's erratic sigma orders came from the same cause.
+- **The slope fit over crossings is unweighted.** With weights it differentiated between
+  crossings that nearly coincide where an interface grazes a node, and sigma spiked there.
+- **Rows are scaled per interface.** Dirichlet rows test a first-kind, negative-definite
+  operator; Neumann rows test a second-kind, positive-definite one. Together, the spectrum
+  straddled zero and GMRES failed on two holes. Each interface's rows are divided by its
+  mean diagonal entry, probed at a few markers.
+- **The trace is cubic.** The quadratic trace is second order too, but its error is several
+  times larger on coarse grids. It also left sigma rough from marker to marker wherever sigma
+  varies along the interface.
+- **The GMRES tolerance is 1e-10.** The Dirichlet system is first-kind, so its residual
+  understates the error in sigma by about 1/h.
+
+## Not done yet
+
+- No CUDA build has been tried. The kernels are written for the device, and the host-side
+  geometry (gathers, fits) runs once per geometry.
+- The NSE solver does not use it yet. Coupling it to the projection, with a moving
+  interface, is the next step.
+- There is no preconditioner beyond the row scaling. Iterations grow like h^-1/2 on Dirichlet
+  holes (2D: 44, 56, 89 on 128/256/512).
+
 # Merge of LGF_Accelerate into LGF_NSE_GPU
 
 November 2026. Everything after the merge commit was written by Claude

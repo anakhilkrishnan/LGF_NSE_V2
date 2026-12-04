@@ -83,7 +83,8 @@ vim Checkpoints/main/status.dat # shows if checkpoint was written safely without
 | `Src/LGF_core` | LGF kernels and the Poisson backends, shared by both executables: `LGFPoissonSolver.H` (the interface), `fft/` (`LGFOpenBC`), `fmm/` (`LGFFastMultipole`), `directSum/` (`DirectSumLGF`), and `LGFSolverFactory` |
 | `Src/NSE_core` | the NSE solver library |
 | `Src/NSE_run` | `nserun`: main, I/O and case headers |
-| `Src/LGF_test` | `lgfpoisson`: the Poisson test bench |
+| `Src/LGF_sharp_int` | the sharp-interface Poisson solve (holes with Dirichlet or Neumann conditions inside the free-space domain), on top of any volume solver |
+| `Src/LGF_test` | `lgfpoisson`: the Poisson test bench, and the sharp-interface bench (`simulate_interface = yes`) |
 | `Docs` | Sphinx sources |
 
 The repository was formed by merging LGF_NSE_GPU with LGF_Accelerate (the test bench), keeping the history of both; see `CHANGES.md`.
@@ -112,6 +113,60 @@ With none of them given, the backend is `fft`, built exactly as before the merge
 ```
 
 The other inputs are documented in `Src/LGF_test/Utils/inputs`. Plotfiles are named `<plot_prefix>_<case>_<type>_<n_cell>`.
+
+## Sharp interfaces (`LGF_sharp_int`)
+
+`LGF_sharp_int` solves the exterior Poisson problem around one or more holes described by a level set,
+
+```
+lap phi = f outside the holes,   phi = g (Dirichlet) or dphi/dn = h (Neumann) on each hole,   free-space far field,
+```
+
+without changing the free-space solve. Inside a hole, phi is continued as the harmonic function with the same trace, so the continued phi solves `L_h phi = f~ + s` on the whole lattice: `f~` is f outside and zero inside, and `s` lives only at the two ends of every grid arm that crosses an interface. It carries the single-layer density sigma (the jump of dphi/dn) and the jump of f, as the hat-function moments of the jumps along the arm (`JumpCorrection.H`). sigma is held at markers, points on the interfaces about 1.5 to 3 cells apart, taken from the closest points of the level set (`InterfaceReinit.H`'s high-order closest point in 3D, the 2D add-on in `LevelSetSampling.H`). The conditions are read at the grid crossings, one-sided from the exterior, and tested with the marker fit (Galerkin). Each solve then runs three steps:
+
+1. a volume solve of `f~` and its jump correction, and the boundary rows it leaves unmet;
+2. `amrex::GMRES` for sigma, with one homogeneous volume solve per iteration (the unknowns are replicated on every rank, and the vector operations run on the device);
+3. a volume solve of `f~ + s`: the answer.
+
+The volume solve sits behind `VolumeSolver.H`. `LGFVolumeSolver` wraps `LGF_core`'s free-space solve (the method's purpose), and `MLMGVolumeSolver` runs AMReX's MLMG on a box with the exact solution on its faces (to check the interface code without the LGF). In 2D the free-space answer carries a far-field constant c. With a Dirichlet hole, c is solved for from the total charge; with only Neumann holes, c is given.
+
+From code:
+
+```cpp
+SharpInterfaceConfig config;  config.readInputs();                    // interface.* inputs
+InterfaceGeometry geometry(geom, ba, dm, psi, config);                  // psi: one component per hole, psiGhost() ghost cells
+LGFVolumeSolver volume(makeLGFPoissonSolver(geom, ba, n_lookup, SHARP_TRACE_GHOST), geom);
+SharpInterfacePoisson poisson(geometry, volume, {BoundaryType::dirichlet, BoundaryType::neumann});
+poisson.setBoundaryData([=] AMREX_GPU_DEVICE (const amrex::Real* x, int hole) { return ...; });
+poisson.setFarField(total_charge, far_field_constant);                  // 2D only
+poisson.solve(f, phi);                                                  // cell-centred, on ba
+```
+
+### Testing the sharp-interface solve
+
+```bash
+## every case on 128/256/512 (2D) or 32/64/128 (3D, where n_lookup must be 16)
+./lgfpoisson inputs simulate_interface=yes
+./lgfpoisson inputs simulate_interface=yes interface.volume_solver=mlmg interface.cases="mixed_pair"
+```
+
+The cases (`Src/LGF_test/InterfaceConditions.H`) are exterior problems with exact solutions built from charges, dipoles and radial source bumps: constant and cos(theta) data on a Dirichlet or a Neumann hole, a hole cutting a source, and two holes with mixed conditions. For each grid the bench checks the geometry against the exact interface (crossings and markers on the surface, normals, curvature), then the solve: phi outside the holes, sigma at the markers where it has a closed form, and the 2D far-field constant. A case passes when every error converges at `interface.min_order` (1.8) or better, judged by the order fitted over all grids or between the two finest. The program exits with status 1 if any case fails.
+
+All 7 cases pass in 2D (128/256/512, with LGF and MLMG) and in 3D (32/64/128, LGF):
+
+| case | 2D phi | 2D sigma (max) | 3D phi | 3D sigma (max) |
+|---|---|---|---|---|
+| dirichlet_constant | 2.02 | 2.25 | 2.46 | 2.57 |
+| neumann_constant | 2.49 | 2.45 | 2.45 | 2.46 |
+| dirichlet_dipole | 2.04 | 2.62 | 2.04 | 1.91 (finest pair 2.32) |
+| neumann_dipole | 2.57 | 2.47 | 2.18 | 1.85 (finest pair 2.09) |
+| dirichlet_source | 1.98 | - | 2.52 | - |
+| neumann_source | 2.76 | - | 2.06 | - |
+| mixed_pair | 2.42 | - | 2.13 | - |
+
+GMRES takes 25 to 130 iterations at the default tolerance (1e-10; the Galerkin system is first-kind for Dirichlet holes, so its residual understates the error in sigma by about 1/h). The settings and the reasons for their defaults are documented in `Src/LGF_sharp_int/SharpInterfaceConfig.H`.
+
+Limits: data and solution are cell centred. Holes must be at least four cells apart along every grid line and four cells from the edge of the layout (both are checked). The geometry is built once per call; a moving interface rebuilds it. Everything has been built and run on CPUs only so far: the kernels are written for the GPU, but no CUDA build has been tried yet.
 
 ## Contributing to the code
 

@@ -1,6 +1,5 @@
 #include <AMReX_GpuLaunch.H>
 #include <AMReX_GpuContainers.H>
-#include <AMReX_Math.H>
 
 #include <SparseRows.H>
 
@@ -74,16 +73,4 @@ SparseRows SparseRows::transpose() const
     }
 
     return SparseRows(n_row, std::move(t_row_start), std::move(t_column), std::move(t_value));
-}
-
-amrex::Real SparseRows::normInf() const
-{
-    amrex::Real norm = 0.0;
-    for (int r = 0; r < n_row; ++r)
-    {
-        amrex::Real sum = 0.0;
-        for (int j = h_row_start[r]; j < h_row_start[r + 1]; ++j) { sum += amrex::Math::abs(h_value[j]); }
-        norm = amrex::max(norm, sum);
-    }
-    return norm;
 }
