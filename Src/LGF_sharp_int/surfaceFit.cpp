@@ -118,7 +118,7 @@ namespace
 }
 
 bool surfaceFitWeights(const amrex::Real* x0, const amrex::Real tangent[SHARP_N_TANGENT][AMREX_SPACEDIM],
-                       const amrex::Vector<const amrex::Real*>& src, amrex::Real h,
+                       const amrex::Vector<const amrex::Real*>& src, amrex::Real h, amrex::Real weight_power,
                        amrex::Vector<amrex::Real>& value,
                        amrex::Array<amrex::Vector<amrex::Real>, SHARP_N_TANGENT>& slope)
 {
@@ -126,12 +126,17 @@ bool surfaceFitWeights(const amrex::Real* x0, const amrex::Real tangent[SHARP_N_
     const int n_src = static_cast<int>(src.size());
     if (n_src < nb) { return false; }
 
-    // V[k][j] = term j at point k; the fit's coefficients are (V^T V)^{-1} V^T times the values,
-    // and its value and slopes at x0 are coefficients 0 and 1 ... d - 1
+    // V[k][j] = term j at point k, W = diag(w_k); the fit's coefficients are (V^T W V)^{-1} V^T W
+    // times the values, and its value and slopes at x0 are coefficients 0 and 1 ... d - 1
     amrex::Vector<amrex::Real> V(n_src * nb);
+    amrex::Vector<amrex::Real> w(n_src);
     amrex::Real normal_matrix[nb][nb] = {};
     for (int k = 0; k < n_src; ++k)
     {
+        amrex::Real r2 = 0.0;
+        for (int d = 0; d < AMREX_SPACEDIM; ++d) { r2 += (src[k][d] - x0[d]) * (src[k][d] - x0[d]); }
+        w[k] = std::pow(std::sqrt(r2) / h + 1.0e-3, -weight_power);
+
         amrex::Real s[SHARP_N_TANGENT];
         for (int t = 0; t < SHARP_N_TANGENT; ++t)
         {
@@ -142,11 +147,11 @@ bool surfaceFitWeights(const amrex::Real* x0, const amrex::Real tangent[SHARP_N_
         quadraticBasis(s, &V[k * nb]);
         for (int a = 0; a < nb; ++a)
         {
-            for (int b = 0; b < nb; ++b) { normal_matrix[a][b] += V[k * nb + a] * V[k * nb + b]; }
+            for (int b = 0; b < nb; ++b) { normal_matrix[a][b] += w[k] * V[k * nb + a] * V[k * nb + b]; }
         }
     }
 
-    // row r of (V^T V)^{-1} V^T is z_r^T V^T with (V^T V) z_r = e_r, (V^T V) being symmetric
+    // row r of (V^T W V)^{-1} V^T W is z_r^T V^T W with (V^T W V) z_r = e_r, (V^T W V) being symmetric
     value.assign(n_src, 0.0);
     for (int t = 0; t < SHARP_N_TANGENT; ++t) { slope[t].assign(n_src, 0.0); }
     for (int r = 0; r < 1 + SHARP_N_TANGENT; ++r)
@@ -160,13 +165,13 @@ bool surfaceFitWeights(const amrex::Real* x0, const amrex::Real tangent[SHARP_N_
         }
         if (!solveDense<nb>(A, z)) { return false; }
 
-        amrex::Vector<amrex::Real>& w = (r == 0) ? value : slope[r - 1];
+        amrex::Vector<amrex::Real>& weights = (r == 0) ? value : slope[r - 1];
         const amrex::Real scale = (r == 0) ? 1.0 : 1.0 / h;
         for (int k = 0; k < n_src; ++k)
         {
             amrex::Real sum = 0.0;
             for (int j = 0; j < nb; ++j) { sum += z[j] * V[k * nb + j]; }
-            w[k] = scale * sum;
+            weights[k] = scale * w[k] * sum;
         }
     }
     return true;

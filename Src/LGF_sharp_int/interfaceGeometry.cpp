@@ -14,7 +14,9 @@
 #include <tuple>
 
 #include <InterfaceGeometry.H>
+#include <JumpCorrection.H>
 #include <LevelSetSampling.H>
+#include <SharpInterfaceUtils.H>
 #include <SurfaceFit.H>
 
 namespace
@@ -253,19 +255,10 @@ namespace
         return found;
     }
 
-    // the exterior node of a crossing, and the step along its arm away from the interface
-    AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
-    amrex::IntVect exteriorNode(const CrossingPoint& cp, int& step_out)
-    {
-        const amrex::IntVect e_dir = amrex::IntVect::TheDimensionVector(cp.dir);
-        step_out = cp.is_exterior_high ? 1 : -1;
-        return cp.is_exterior_high ? cp.low_node + e_dir : cp.low_node;
-    }
-
     // rows of a fit at every crossing through its n_fit nearest points of bins (same interface):
     // the value rows into value, the slope rows into slope (either may be null)
     void buildCrossingFits(const amrex::Vector<CrossingPoint>& crossings, const PointBins& bins, int n_fit,
-                           amrex::Real h, const std::string& what, SparseRows* value,
+                           amrex::Real weight_power, amrex::Real h, const std::string& what, SparseRows* value,
                            amrex::Vector<SparseRows>* slope)
     {
         const int n_crossing = static_cast<int>(crossings.size());
@@ -284,7 +277,7 @@ namespace
 
             amrex::Vector<const amrex::Real*> src;
             for (int index : nb) { src.push_back(bins.position(index)); }
-            if (!surfaceFitWeights(cp.position, cp.tangent, src, h, w_value, w_slope))
+            if (!surfaceFitWeights(cp.position, cp.tangent, src, h, weight_power, w_value, w_slope))
             {
                 amrex::Abort("InterfaceGeometry: the " + what + " near the crossing at node "
                              + std::to_string(cp.low_node[0]) + ", ... of interface " + std::to_string(cp.interface_id)
@@ -478,6 +471,7 @@ void InterfaceGeometry::checkExteriorNodes() const
     amrex::Gpu::DeviceScalar<int> n_bad(0);
     int* p_bad = n_bad.dataPtr();
     const CrossingPoint* crossings = d_crossings.dataPtr();
+    const amrex::Real cell_size = h;
 
     for (amrex::MFIter mfi(hole_mask); mfi.isValid(); ++mfi)
     {
@@ -488,12 +482,11 @@ void InterfaceGeometry::checkExteriorNodes() const
         amrex::ParallelFor(last - first, [=] AMREX_GPU_DEVICE (int a) noexcept
         {
             const CrossingPoint& cp = crossings[first + a];
-            int step = 0;
-            const amrex::IntVect e0 = exteriorNode(cp, step);
+            const ArmTrace tr = armTrace(cp, cell_size);
             const amrex::IntVect e_dir = amrex::IntVect::TheDimensionVector(cp.dir);
             for (int m = 0; m < 3; ++m)
             {
-                if (mask(e0 + (m * step) * e_dir) != 0.0) { amrex::HostDevice::Atomic::Add(p_bad, 1); }
+                if (mask(tr.e0 + (m * tr.step) * e_dir) != 0.0) { amrex::HostDevice::Atomic::Add(p_bad, 1); }
             }
         });
     }
@@ -544,21 +537,7 @@ void InterfaceGeometry::countIrregularNodes()
     }
 
     // boxes holding an end of some arm
-    amrex::Vector<int> is_correction_box(ba.size(), 0);
-    for (amrex::MFIter mfi(marks); mfi.isValid(); ++mfi)
-    {
-        const amrex::Real m0 = marks[mfi].max<amrex::RunOn::Device>(mfi.validbox(), 0);
-        const amrex::Real m1 = marks[mfi].max<amrex::RunOn::Device>(mfi.validbox(), 1);
-        is_correction_box[mfi.index()] = (m0 > 0.0 || m1 > 0.0) ? 1 : 0;
-    }
-    amrex::ParallelDescriptor::ReduceIntMax(is_correction_box.data(), static_cast<int>(is_correction_box.size()));
-
-    amrex::BoxList correction_boxes;
-    for (int b = 0; b < static_cast<int>(ba.size()); ++b)
-    {
-        if (is_correction_box[b] != 0) { correction_boxes.push_back(ba[b]); }
-    }
-    correction_ba = amrex::BoxArray(std::move(correction_boxes));
+    correction_ba = nonzeroBoxes(marks, 0, 2);
 
     AMREX_ALWAYS_ASSERT_WITH_MESSAGE(nMarker() < n_exterior_irregular,
         "InterfaceGeometry: " + std::to_string(nMarker()) + " markers for " + std::to_string(n_exterior_irregular)
@@ -573,13 +552,13 @@ void InterfaceGeometry::buildFits()
 
     PointBins marker_bins(bin_width);
     for (const MarkerPoint& mp : h_markers) { marker_bins.insert(mp.position, mp.interface_id); }
-    buildCrossingFits(h_crossings, marker_bins, config.fit_points, h, "markers",
+    buildCrossingFits(h_crossings, marker_bins, config.fit_points, config.fit_weight_power, h, "markers",
                       &marker_to_crossing, &marker_to_crossing_slope);
     crossing_to_marker = marker_to_crossing.transpose();
 
     PointBins crossing_bins(bin_width);
     for (const CrossingPoint& cp : h_crossings) { crossing_bins.insert(cp.position, cp.interface_id); }
-    buildCrossingFits(h_crossings, crossing_bins, config.slope_fit_points, h, "crossings",
+    buildCrossingFits(h_crossings, crossing_bins, config.slope_fit_points, config.fit_weight_power, h, "crossings",
                       nullptr, &crossing_slope);
 }
 

@@ -6,11 +6,14 @@
 #include <AMReX_MultiFab.H>
 #include <AMReX_Vector.H>
 
+#include <limits>
 #include <string>
 
 #include <InterfaceConditions.H>
 #include <InterfaceGeometry.H>
 #include <SharpInterfaceConfig.H>
+#include <SharpInterfacePoisson.H>
+#include <VolumeSolver.H>
 
 /**
  * SHARP-INTERFACE BENCH (simulate_interface = yes)
@@ -26,11 +29,18 @@
  *        curvature                              |kappa - kappa_exact|, |K_dd - K_dd,exact|
  *        markers                                spacing, and fewer than the exterior irregular nodes
  *      (the exact normal and curvature are finite differences of the exact psi, so any SDF works)
+ *   3. the solve (SharpInterfacePoisson.H) with the free-space LGF of lgf.solver behind it,
+ *      checked against the exact solution:
+ *        phi        max |phi - phi_exact| over the nodes outside every hole
+ *        sigma      max |sigma - sigma_exact| over the markers, where sigma has a closed form
+ *        c          |c - c_exact|, the 2D far-field constant, when the solve finds it
+ *      and GMRES must converge.
  *
- * PASS: every error converges at interface.min_order or better between successive grids, except
- * the curvature, which the corrections weigh by delta^2 / h^2 ~ h and so needs one order less
- * (with a single grid, only the sanity checks of InterfaceGeometry apply). With the cubic
- * interpolant of psi expect 4 (positions), 3 (normals) and 2 (curvature).
+ * PASS: the order fitted over all grids reaches interface.min_order for every error, except the
+ * curvature, which the corrections weigh by delta^2 / h^2 ~ h and so needs one order less; GMRES
+ * converges on every grid; markers keep their spacing. With a single grid only the sanity checks
+ * apply. Expect 4 (positions), 3 (normals) and 2 (curvature) with the cubic interpolant of psi,
+ * and 2 for phi and sigma.
  */
 
 // one bench case: which problem, and what it is there to test
@@ -51,6 +61,10 @@ struct InterfaceBenchConfig
     int max_grid_size = 16;
 
     amrex::Real min_order = 1.8;
+    int n_lookup = 32;
+
+    bool write_plot = false;
+    std::string plot_prefix = "./Results/plt_interface";
 
     SharpInterfaceConfig solver_config;
 };
@@ -69,6 +83,14 @@ struct InterfaceResult
     amrex::Real normal_error = 0.0;       // max |n - n_exact| over crossings and markers
     amrex::Real curvature_error = 0.0;    // max |kappa - kappa_exact| and |K_dd - K_dd,exact| over crossings
     amrex::Array<amrex::Real, 3> marker_spacing{};
+
+    amrex::Real phi_error = 0.0;          // max |phi - phi_exact| outside the holes
+    amrex::Real density_error = std::numeric_limits<amrex::Real>::quiet_NaN();    // max |sigma - sigma_exact|
+    amrex::Real constant_error = std::numeric_limits<amrex::Real>::quiet_NaN();   // |c - c_exact|
+    int n_iteration = 0;
+    int gmres_status = -1;
+    amrex::Real t_setup = 0.0;            // geometry and solver construction
+    amrex::Real t_solve = 0.0;
 };
 
 // the cases
@@ -82,10 +104,38 @@ InterfaceBenchConfig readInterfaceBenchConfig();
 // psi of every interface of the case at the cell centres of psi, ghost cells included
 void fillLevelSet(amrex::MultiFab& psi, const amrex::Geometry& geom, InterfaceCase interface_case);
 
+// f of the case at the cell centres of source (valid cells)
+void fillInterfaceSource(amrex::MultiFab& source, const amrex::Geometry& geom, InterfaceCase interface_case);
+
+// phi_exact of the case at the cell centres of phi_exact (valid cells)
+void fillExactSolution(amrex::MultiFab& phi_exact, const amrex::Geometry& geom, InterfaceCase interface_case);
+
 // the geometry against the exact interface
 void checkInterfaceGeometry(const InterfaceGeometry& geometry, InterfaceCase interface_case, InterfaceResult& result);
 
+// the solution against the exact one: phi outside the holes, sigma at the markers, c
+void checkInterfaceSolution(const SharpInterfacePoisson& poisson, const amrex::MultiFab& phi,
+                            const amrex::MultiFab& phi_exact, InterfaceCase interface_case, InterfaceResult& result);
+
+// one error measured on every grid (NaN where it was not), and the order it must converge at
+struct ErrorSeries
+{
+    std::string label;
+    amrex::Vector<amrex::Real> errors;
+    amrex::Real required_order = 0.0;
+};
+
 // log(e_coarse / e_fine) / log(n_fine / n_coarse)
 amrex::Real observedOrder(amrex::Real e_coarse, amrex::Real e_fine, int n_coarse, int n_fine);
+
+// the order fitted by least squares to every grid where the error was measured
+amrex::Real fittedOrder(const amrex::Vector<amrex::Real>& errors, const amrex::Vector<int>& n_cells);
+
+// n, the extra columns (one row of strings per grid), every error with its order between
+// successive grids, then the fitted orders; true when each fitted order meets its requirement
+bool printConvergenceTable(const std::string& title, const amrex::Vector<int>& n_cells,
+                           const amrex::Vector<std::string>& extra_header,
+                           const amrex::Vector<amrex::Vector<std::string>>& extra_rows,
+                           const amrex::Vector<ErrorSeries>& series);
 
 #endif

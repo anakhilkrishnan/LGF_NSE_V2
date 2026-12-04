@@ -1,0 +1,181 @@
+#ifndef SHARPINTERFACEPOISSON_H_
+#define SHARPINTERFACEPOISSON_H_
+
+#include <AMReX_GpuContainers.H>
+#include <AMReX_GpuLaunch.H>
+#include <AMReX_Math.H>
+#include <AMReX_MultiFab.H>
+#include <AMReX_Vector.H>
+
+#include <InterfaceGeometry.H>
+#include <InterfaceVector.H>
+#include <SharpInterfaceTypes.H>
+#include <VolumeSolver.H>
+
+/**
+ * POISSON PROBLEMS WITH SHARP INTERFACES
+ *
+ *     lap phi = f outside the holes,   phi = g (Dirichlet) or dphi/dn = h (Neumann) on each,
+ *
+ * with whatever far field the volume solver imposes (free space for the LGF), on the layout of
+ * an InterfaceGeometry. Inside a hole phi continues as the harmonic function with the same trace,
+ * so the continued phi solves
+ *
+ *     L_h phi = f~ + s,   s = R_h sigma + C_f,
+ *
+ * on the whole lattice: f~ is f outside and zero in the holes, and s, nonzero only at the ends
+ * of the arms that cross an interface, carries the single-layer density sigma = [dphi/dn] and the
+ * jump of f (JumpCorrection.H). The unknowns are sigma at the markers; the conditions are read at
+ * the crossings, one-sided from the exterior:
+ *
+ *     Dirichlet  E phi = g                         (E: the quadratic along the arm at x*)
+ *     Neumann    sgn(n_d) (D phi - sum_t t_d D_t E phi) = |n_d| h
+ *                                                  (D: its slope along the arm, D_t: the surface
+ *                                                   slope of the trace from neighbouring crossings)
+ *
+ * and are tested with the marker fit Q (Galerkin), Q^T rows = Q^T data, which is square. The
+ * sign weighting makes the Neumann rows of one sign on every arm, which keeps Q^T A definite.
+ *
+ * THE SOLVE (solve())
+ *
+ *   1. volume solve of f~ + C_f, and the rows it leaves unmet: b = data - rows(phi_0);
+ *   2. GMRES (amrex::GMRES, on the replicated InterfaceVector) for Q^T A sigma = Q^T b, where
+ *      A sigma = rows(volume solve of R_h Q sigma): one homogeneous volume solve per iteration;
+ *   3. volume solve of f~ + C_f + R_h Q sigma: the answer.
+ *
+ * In 2D free space the answer carries a free constant c (VolumeSolver::hasFreeConstant()). With a
+ * Dirichlet interface c joins the unknowns, closed by the charge row h^2 sum (f~ + s) = Q, the
+ * total charge (setFarField()); with Neumann interfaces only, c is given and simply added.
+ *
+ * The volume solver is anything behind VolumeSolver.H: the LGF for free space, or a bounded
+ * solve with known box data to check the interface code on its own.
+ */
+class SharpInterfacePoisson
+{
+    private:
+
+        const InterfaceGeometry& geometry;
+        VolumeSolver& volume_solver;
+
+        amrex::Vector<BoundaryType> boundary_types;
+        amrex::Gpu::DeviceVector<int> d_boundary_types;
+        bool has_neumann = false;
+        bool is_constant_unknown = false;
+        bool is_boundary_data_set = false;
+        amrex::Real far_field_charge = 0.0;
+        amrex::Real far_field_constant = 0.0;
+
+        // per crossing, replicated on every rank; slopes hold SHARP_N_TANGENT blocks of n_crossing
+        amrex::Gpu::DeviceVector<amrex::Real> boundary_data;     // g, or |n_d| h on Neumann crossings
+        amrex::Gpu::DeviceVector<amrex::Real> f_jump;            // [f] = E f~
+        amrex::Gpu::DeviceVector<amrex::Real> sigma_crossing;
+        amrex::Gpu::DeviceVector<amrex::Real> sigma_slope;
+        amrex::Gpu::DeviceVector<amrex::Real> trace_value;
+        amrex::Gpu::DeviceVector<amrex::Real> trace_slope;
+        amrex::Gpu::DeviceVector<amrex::Real> trace_surface_slope;
+        amrex::Gpu::DeviceVector<amrex::Real> row_value;
+
+        // work space on the layout
+        amrex::MultiFab f_tilde;            // SHARP_TRACE_GHOST ghost cells
+        amrex::MultiFab volume_source;      // one ghost cell
+        amrex::MultiFab volume_field;       // SHARP_TRACE_GHOST ghost cells
+        amrex::BoxArray source_ba;          // boxes holding f~ or a correction, for the current solve
+
+        // the last solve
+        InterfaceVector unknowns;
+        amrex::Real free_constant = 0.0;
+        int n_iteration = 0;
+        int gmres_status = -1;
+        amrex::Real initial_residual = 0.0;
+        amrex::Real final_residual = 0.0;
+
+    public:
+
+        // boundary_types_in: one per interface (component of psi)
+        SharpInterfacePoisson(const InterfaceGeometry& geometry_in, VolumeSolver& volume_solver_in,
+                              const amrex::Vector<BoundaryType>& boundary_types_in);
+
+        // g or h at every crossing from data(x, interface_id), a device-callable function of the
+        // position (AMREX_SPACEDIM coordinates) and the interface
+        template <typename F>
+        void setBoundaryData(F const& data);
+
+        // the 2D far field: the total charge Q when c is unknown (a Dirichlet interface), the
+        // constant c when it is not (Neumann interfaces only); ignored without a free constant
+        void setFarField(amrex::Real charge, amrex::Real constant);
+
+        // phi from the source f (cell centred on the layout; its values in the holes are never
+        // read). phi is cell centred on the layout; its valid cells, and its ghost cells up to
+        // SHARP_TRACE_GHOST, are filled. Inside the holes phi holds the harmonic continuation
+        void solve(const amrex::MultiFab& source, amrex::MultiFab& phi);
+
+        // getter functions
+        int nUnknown() const { return geometry.nMarker() + (is_constant_unknown ? 1 : 0); }
+        bool isConstantUnknown() const { return is_constant_unknown; }
+        amrex::Real freeConstant() const { return free_constant; }
+        int nIteration() const { return n_iteration; }
+        int gmresStatus() const { return gmres_status; }
+        amrex::Real initialResidual() const { return initial_residual; }
+        amrex::Real finalResidual() const { return final_residual; }
+        const InterfaceGeometry& getGeometry() const { return geometry; }
+
+        // sigma at the markers, from the last solve, on the host
+        amrex::Vector<amrex::Real> densityAtMarkers() const;
+
+        // THE PIECES. Public for GMRES's operator and because CUDA does not allow device lambdas
+        // in private member functions; each is collective over the ranks
+
+        // y = A x: rows of the volume solve of R_h Q sigma (+ c), tested with Q^T; the charge row
+        // last when c is unknown
+        void applyOperator(const InterfaceVector& x, InterfaceVector& y);
+
+        // out = R_h Q sigma_marker (none when null) + (f~ + C_f when is_with_source), summed over
+        // boxes, ghost cells filled
+        void buildVolumeSource(const amrex::Real* sigma_marker, bool is_with_source, amrex::MultiFab& out);
+
+        // E u (and D u, when slope is given) at every crossing, on every rank
+        void extractTraces(const amrex::MultiFab& u, amrex::Gpu::DeviceVector<amrex::Real>& value,
+                           amrex::Gpu::DeviceVector<amrex::Real>* slope);
+
+        // the boundary-condition rows of the traces in trace_value and trace_slope, into row_value;
+        // constant (a device pointer, or null) is added to the Dirichlet rows
+        void assembleRows(const amrex::Real* constant);
+};
+
+// the operator amrex::GMRES works with: SharpInterfacePoisson's, unpreconditioned
+class InterfaceDensityOperator : public InterfaceVectorOperations
+{
+    private:
+
+        SharpInterfacePoisson& poisson;
+
+    public:
+
+        explicit InterfaceDensityOperator(SharpInterfacePoisson& poisson_in) : poisson(poisson_in) {}
+
+        void apply(InterfaceVector& ax, const InterfaceVector& x) { poisson.applyOperator(x, ax); }
+        void precond(InterfaceVector& lhs, const InterfaceVector& rhs) { assign(lhs, rhs); }
+        InterfaceVector makeVecRHS() const { return InterfaceVector(poisson.nUnknown()); }
+        InterfaceVector makeVecLHS() const { return InterfaceVector(poisson.nUnknown()); }
+};
+
+template <typename F>
+void SharpInterfacePoisson::setBoundaryData(F const& data)
+{
+    const CrossingPoint* crossings = geometry.deviceCrossings();
+    const int* types = d_boundary_types.dataPtr();
+    amrex::Real* out = boundary_data.dataPtr();
+    constexpr int neumann = static_cast<int>(BoundaryType::neumann);
+
+    amrex::ParallelFor(geometry.nCrossing(), [=] AMREX_GPU_DEVICE (int a) noexcept
+    {
+        const CrossingPoint& cp = crossings[a];
+        const amrex::Real value = data(cp.position, cp.interface_id);
+        out[a] = (types[cp.interface_id] == neumann) ? amrex::Math::abs(cp.normal[cp.dir]) * value : value;
+    });
+    amrex::Gpu::streamSynchronize();
+
+    is_boundary_data_set = true;
+}
+
+#endif

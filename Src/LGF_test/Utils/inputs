@@ -61,3 +61,9 @@ interface.min_order = 1.8
 interface.levelset_degree = 3
 interface.marker_spacing = 1.5
 interface.band_width = 1.0
+# the solve for sigma: GMRES tolerance (relative), and 0 silent, 1 a line per solve, 2 every iteration
+interface.gmres_tol = 1.0e-10
+interface.gmres_verbose = 0
+# plotfiles of f, phi, phi_exact, the error and the hole mask, one per case and grid
+interface.write_plot = false
+interface.plot_prefix = "./Results/plt_interface"

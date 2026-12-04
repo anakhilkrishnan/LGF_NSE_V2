@@ -54,10 +54,13 @@ inline constexpr int SURFACE_FIT_N_BASIS = (AMREX_SPACEDIM == 2) ? 3 : 6;
 // weights of the local quadratic least-squares fit through the points src (positions), in the
 // tangent coordinates s_t = (x - x0) . tangent[t] of the point x0: value[k] gives the fitted value
 // at x0 and slope[t][k] its derivative along tangent[t], as sums over the src points. h scales the
-// coordinates so the normal equations stay well conditioned. False when the points do not
-// determine a quadratic (too few, or all on a line)
+// coordinates so the normal equations stay well conditioned. Point k is weighted by
+// 1 / (|x_k - x0| / h + 1e-3)^weight_power: a power around 4 keeps the fit close to interpolating
+// its nearest points, so that it does not average away variations on the scale of the point
+// spacing (see SharpInterfaceConfig.H). False when the points do not determine a quadratic (too
+// few, or all on a line)
 bool surfaceFitWeights(const amrex::Real* x0, const amrex::Real tangent[SHARP_N_TANGENT][AMREX_SPACEDIM],
-                       const amrex::Vector<const amrex::Real*>& src, amrex::Real h,
+                       const amrex::Vector<const amrex::Real*>& src, amrex::Real h, amrex::Real weight_power,
                        amrex::Vector<amrex::Real>& value,
                        amrex::Array<amrex::Vector<amrex::Real>, SHARP_N_TANGENT>& slope);
 

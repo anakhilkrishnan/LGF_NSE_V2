@@ -1,12 +1,4 @@
-#include <AMReX_BLProfiler.H>
-#include <AMReX_ParmParse.H>
-#include <AMReX_Print.H>
-
-#include <cmath>
-#include <iomanip>
-#include <sstream>
-
-#include <InterfaceBench.H>
+#include <MyFunctions.H>
 #include <LevelSetSampling.H>
 
 amrex::Vector<InterfaceTestCase> interfaceCatalogue()
@@ -39,16 +31,28 @@ amrex::Vector<InterfaceTestCase> loadInterfaceSuite(const amrex::Vector<std::str
     return suite;
 }
 
+namespace
+{
+    // a list input replacing the default whole: ParmParse::queryarr writes over the first entries
+    // of the vector it is given and keeps the rest, so a shorter list would keep stale defaults
+    template <typename T>
+    void queryList(const amrex::ParmParse& pp, const char* name, amrex::Vector<T>& list)
+    {
+        amrex::Vector<T> given;
+        if (pp.queryarr(name, given)) { list = std::move(given); }
+    }
+}
+
 InterfaceBenchConfig readInterfaceBenchConfig()
 {
     InterfaceBenchConfig config;
     amrex::ParmParse pp("interface");
 
-    config.case_names = {"dirichlet_constant"};
-    pp.queryarr("cases", config.case_names);
+    config.case_names = {"all"};
+    queryList(pp, "cases", config.case_names);
 
     config.n_cells = {64, 128, 256};
-    pp.queryarr("n_cells", config.n_cells);
+    queryList(pp, "n_cells", config.n_cells);
 
     for (int d = 0; d < AMREX_SPACEDIM; ++d) { config.domain_lo[d] = -1.0; config.domain_hi[d] = 1.0; }
     pp.query("domain_lo", config.domain_lo);
@@ -60,6 +64,11 @@ InterfaceBenchConfig readInterfaceBenchConfig()
     pp.query("max_grid_size", config.max_grid_size);
 
     pp.query("min_order", config.min_order);
+    pp.query("write_plot", config.write_plot);
+    pp.query("plot_prefix", config.plot_prefix);
+
+    // the LGF table size is the suite's
+    pp_top.query("n_lookup", config.n_lookup);
 
     config.solver_config.readInputs();
 
@@ -74,27 +83,58 @@ InterfaceBenchConfig readInterfaceBenchConfig()
     return config;
 }
 
+namespace
+{
+    // value_at(c, x, y, z) into component c of mf at every cell centre of its valid cells, and of
+    // its ghost cells too when is_with_ghosts
+    template <typename F>
+    void fillAtCellCentres(amrex::MultiFab& mf, const amrex::Geometry& geom, bool is_with_ghosts, F const& value_at)
+    {
+        const auto problo = geom.ProbLoArray();
+        const auto dx = geom.CellSizeArray();
+        const int n_comp = mf.nComp();
+
+        for (amrex::MFIter mfi(mf); mfi.isValid(); ++mfi)
+        {
+            const auto arr = mf.array(mfi);
+            const amrex::Box bx = is_with_ghosts ? mfi.fabbox() : mfi.validbox();
+            amrex::ParallelFor(bx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+            {
+                const amrex::Real x = problo[0] + (i + 0.5) * dx[0];
+                const amrex::Real y = problo[1] + (j + 0.5) * dx[1];
+#if (AMREX_SPACEDIM == 3)
+                const amrex::Real z = problo[2] + (k + 0.5) * dx[2];
+#else
+                const amrex::Real z = 0.0;
+#endif
+                for (int c = 0; c < n_comp; ++c) { arr(i, j, k, c) = value_at(c, x, y, z); }
+            });
+        }
+    }
+}
+
 void fillLevelSet(amrex::MultiFab& psi, const amrex::Geometry& geom, InterfaceCase interface_case)
 {
-    const auto problo = geom.ProbLoArray();
-    const auto dx = geom.CellSizeArray();
-    const int n_comp = psi.nComp();
-
-    for (amrex::MFIter mfi(psi); mfi.isValid(); ++mfi)
+    fillAtCellCentres(psi, geom, true, [=] AMREX_GPU_DEVICE (int c, amrex::Real x, amrex::Real y, amrex::Real z) noexcept
     {
-        const auto psi_arr = psi.array(mfi);
-        amrex::ParallelFor(mfi.fabbox(), [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
-        {
-            const amrex::Real x = problo[0] + (i + 0.5) * dx[0];
-            const amrex::Real y = problo[1] + (j + 0.5) * dx[1];
-#if (AMREX_SPACEDIM == 3)
-            const amrex::Real z = problo[2] + (k + 0.5) * dx[2];
-#else
-            const amrex::Real z = 0.0;
-#endif
-            for (int c = 0; c < n_comp; ++c) { psi_arr(i, j, k, c) = interfaceSDF(interface_case, c, x, y, z); }
-        });
-    }
+        return interfaceSDF(interface_case, c, x, y, z);
+    });
+}
+
+void fillInterfaceSource(amrex::MultiFab& source, const amrex::Geometry& geom, InterfaceCase interface_case)
+{
+    fillAtCellCentres(source, geom, false, [=] AMREX_GPU_DEVICE (int, amrex::Real x, amrex::Real y, amrex::Real z) noexcept
+    {
+        return interfaceSource(interface_case, x, y, z);
+    });
+}
+
+void fillExactSolution(amrex::MultiFab& phi_exact, const amrex::Geometry& geom, InterfaceCase interface_case)
+{
+    fillAtCellCentres(phi_exact, geom, false, [=] AMREX_GPU_DEVICE (int, amrex::Real x, amrex::Real y, amrex::Real z) noexcept
+    {
+        return interfaceExactSolution(interface_case, x, y, z);
+    });
 }
 
 namespace
@@ -163,6 +203,26 @@ namespace
         return cell.str();
     }
 
+    void writeInterfacePlot(const InterfaceBenchConfig& config, const InterfaceResult& result, const amrex::Geometry& geom,
+                            const InterfaceGeometry& geometry, const amrex::MultiFab& source, const amrex::MultiFab& phi,
+                            const amrex::MultiFab& phi_exact)
+    {
+        BL_PROFILE("<I/O> writeInterfacePlot");
+
+        amrex::MultiFab plot_mf(phi.boxArray(), phi.DistributionMap(), 5, 0);
+        amrex::MultiFab::Copy(plot_mf, source, 0, 0, 1, 0);
+        amrex::MultiFab::Copy(plot_mf, phi, 0, 1, 1, 0);
+        amrex::MultiFab::Copy(plot_mf, phi_exact, 0, 2, 1, 0);
+        amrex::MultiFab::Copy(plot_mf, phi, 0, 3, 1, 0);
+        amrex::MultiFab::Subtract(plot_mf, phi_exact, 0, 3, 1, 0);
+        amrex::MultiFab::Copy(plot_mf, geometry.holeMask(), 0, 4, 1, 0);
+
+        const amrex::Vector<std::string> varnames = {"Source", "Phi", "Phi_Exact", "Error", "Hole"};
+        const std::string plotfile_name = amrex::Concatenate(config.plot_prefix + "_" + result.case_name + "_", result.n_cell);
+        WriteSingleLevelPlotfile(plotfile_name, plot_mf, varnames, geom, 0.0, 0);
+        amrex::Print() << "    plotfile written to " << plotfile_name << "\n";
+    }
+
     // one case on one grid
     InterfaceResult runInterfaceCase(const InterfaceTestCase& test_case, const InterfaceBenchConfig& config, int n_cell)
     {
@@ -177,17 +237,56 @@ namespace
         ba.maxSize(config.max_grid_size);
         amrex::DistributionMapping dm(ba);
 
-        const int n_interface = interfaceCount(test_case.id);
-        amrex::MultiFab psi(ba, dm, n_interface, config.solver_config.psiGhost());
-        fillLevelSet(psi, geom, test_case.id);
-
-        const InterfaceGeometry geometry(geom, ba, dm, psi, config.solver_config);
-        geometry.printSummary();
-
         InterfaceResult result;
         result.case_name = test_case.name;
         result.n_cell = n_cell;
-        checkInterfaceGeometry(geometry, test_case.id, result);
+
+        const int n_interface = interfaceCount(test_case.id);
+        amrex::Vector<BoundaryType> boundary_types;
+        for (int id = 0; id < n_interface; ++id) { boundary_types.push_back(interfaceBoundaryType(test_case.id, id)); }
+
+        // the geometry, and the solver: the free-space LGF behind the interface solve
+        std::unique_ptr<InterfaceGeometry> geometry;
+        std::unique_ptr<VolumeSolver> volume_solver;
+        result.t_setup = timedCall([&] ()
+        {
+            amrex::MultiFab psi(ba, dm, n_interface, config.solver_config.psiGhost());
+            fillLevelSet(psi, geom, test_case.id);
+            geometry = std::make_unique<InterfaceGeometry>(geom, ba, dm, psi, config.solver_config);
+            volume_solver = std::make_unique<LGFVolumeSolver>(
+                makeLGFPoissonSolver(geom, ba, config.n_lookup, SHARP_TRACE_GHOST), geom);
+        });
+        geometry->printSummary();
+        checkInterfaceGeometry(*geometry, test_case.id, result);
+
+        SharpInterfacePoisson poisson(*geometry, *volume_solver, boundary_types);
+        const InterfaceCase case_id = test_case.id;
+        poisson.setBoundaryData([=] AMREX_GPU_DEVICE (const amrex::Real* x, int id) noexcept
+        {
+#if (AMREX_SPACEDIM == 2)
+            return interfaceBoundaryValue(case_id, id, x[0], x[1], 0.0);
+#else
+            return interfaceBoundaryValue(case_id, id, x[0], x[1], x[2]);
+#endif
+        });
+        const InterfaceFarField far_field = interfaceFarField(test_case.id);
+        poisson.setFarField(far_field.charge, far_field.constant);
+
+        amrex::MultiFab source(ba, dm, 1, 0);
+        amrex::MultiFab phi(ba, dm, 1, 0);
+        amrex::MultiFab phi_exact(ba, dm, 1, 0);
+        fillInterfaceSource(source, geom, test_case.id);
+        fillExactSolution(phi_exact, geom, test_case.id);
+
+        result.t_solve = timedCall([&] () { poisson.solve(source, phi); });
+        checkInterfaceSolution(poisson, phi, phi_exact, test_case.id, result);
+
+        amrex::Print() << "    solve: " << poisson.nUnknown() << " unknowns, GMRES " << result.n_iteration << " iterations"
+                       << ((result.gmres_status == 0) ? "" : " (NOT converged)") << ", setup " << result.t_setup
+                       << " s, solve " << result.t_solve << " s\n";
+
+        if (config.write_plot) { writeInterfacePlot(config, result, geom, *geometry, source, phi, phi_exact); }
+
         return result;
     }
 }
@@ -224,10 +323,117 @@ void checkInterfaceGeometry(const InterfaceGeometry& geometry, InterfaceCase int
     }
 }
 
+void checkInterfaceSolution(const SharpInterfacePoisson& poisson, const amrex::MultiFab& phi,
+                            const amrex::MultiFab& phi_exact, InterfaceCase interface_case, InterfaceResult& result)
+{
+    const InterfaceGeometry& geometry = poisson.getGeometry();
+    result.n_iteration = poisson.nIteration();
+    result.gmres_status = poisson.gmresStatus();
+
+    // phi at the nodes outside every hole (inside, phi is the harmonic continuation)
+    amrex::MultiFab difference(phi.boxArray(), phi.DistributionMap(), 1, 0);
+    amrex::MultiFab::Copy(difference, phi, 0, 0, 1, 0);
+    amrex::MultiFab::Subtract(difference, phi_exact, 0, 0, 1, 0);
+    for (amrex::MFIter mfi(difference); mfi.isValid(); ++mfi)
+    {
+        const auto e = difference.array(mfi);
+        const auto mask = geometry.holeMask().const_array(mfi);
+        amrex::ParallelFor(mfi.validbox(), [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+        {
+            e(i, j, k) *= (1.0 - mask(i, j, k));
+        });
+    }
+    result.phi_error = difference.norm0(0, 0);
+
+    // sigma at the markers, where it has a closed form
+    const amrex::Vector<amrex::Real> density = poisson.densityAtMarkers();
+    const amrex::Vector<MarkerPoint>& markers = geometry.hostMarkers();
+    amrex::Real density_error = 0.0;
+    bool is_density_known = !markers.empty();
+    for (int m = 0; m < static_cast<int>(markers.size()); ++m)
+    {
+        const amrex::Real* p = markers[m].position;
+#if (AMREX_SPACEDIM == 2)
+        const amrex::Real exact = interfaceExactDensity(interface_case, markers[m].interface_id, p[0], p[1], 0.0);
+#else
+        const amrex::Real exact = interfaceExactDensity(interface_case, markers[m].interface_id, p[0], p[1], p[2]);
+#endif
+        if (!std::isfinite(exact)) { is_density_known = false; break; }
+        density_error = amrex::max(density_error, amrex::Math::abs(density[m] - exact));
+    }
+    if (is_density_known) { result.density_error = density_error; }
+
+    // the 2D far-field constant, when the solve found it
+    const amrex::Real exact_constant = interfaceFarField(interface_case).exact_constant;
+    if (poisson.isConstantUnknown() && std::isfinite(exact_constant))
+    {
+        result.constant_error = amrex::Math::abs(poisson.freeConstant() - exact_constant);
+    }
+}
+
 amrex::Real observedOrder(amrex::Real e_coarse, amrex::Real e_fine, int n_coarse, int n_fine)
 {
     if (!(e_coarse > 0.0) || !(e_fine > 0.0)) { return std::numeric_limits<amrex::Real>::quiet_NaN(); }
     return std::log(e_coarse / e_fine) / std::log(amrex::Real(n_fine) / amrex::Real(n_coarse));
+}
+
+amrex::Real fittedOrder(const amrex::Vector<amrex::Real>& errors, const amrex::Vector<int>& n_cells)
+{
+    // least-squares slope of log(e) against log(n), over the grids where e was measured
+    amrex::Real sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
+    int n_point = 0;
+    for (int g = 0; g < static_cast<int>(errors.size()); ++g)
+    {
+        if (!(errors[g] > 0.0) || !std::isfinite(errors[g])) { continue; }
+        const amrex::Real x = std::log(amrex::Real(n_cells[g]));
+        const amrex::Real y = std::log(errors[g]);
+        sx += x; sy += y; sxx += x * x; sxy += x * y;
+        ++n_point;
+    }
+    if (n_point < 2) { return std::numeric_limits<amrex::Real>::quiet_NaN(); }
+    return -(n_point * sxy - sx * sy) / (n_point * sxx - sx * sx);
+}
+
+bool printConvergenceTable(const std::string& title, const amrex::Vector<int>& n_cells,
+                           const amrex::Vector<std::string>& extra_header,
+                           const amrex::Vector<amrex::Vector<std::string>>& extra_rows,
+                           const amrex::Vector<ErrorSeries>& series)
+{
+    constexpr int width_n = 7, width_extra = 16, width_error = 11, width_order = 7;
+    const amrex::Real nan = std::numeric_limits<amrex::Real>::quiet_NaN();
+
+    amrex::Print() << "\n  " << title << "\n  " << std::setw(width_n) << "n";
+    for (const std::string& label : extra_header) { amrex::Print() << std::setw(width_extra) << label; }
+    for (const ErrorSeries& e : series) { amrex::Print() << std::setw(width_error) << e.label << std::setw(width_order) << "order"; }
+    amrex::Print() << "\n";
+
+    for (int g = 0; g < static_cast<int>(n_cells.size()); ++g)
+    {
+        amrex::Print() << "  " << std::setw(width_n) << n_cells[g];
+        for (const std::string& cell : extra_rows[g]) { amrex::Print() << std::setw(width_extra) << cell; }
+        for (const ErrorSeries& e : series)
+        {
+            const amrex::Real order = (g > 0) ? observedOrder(e.errors[g - 1], e.errors[g], n_cells[g - 1], n_cells[g]) : nan;
+            amrex::Print() << formatCell(e.errors[g], width_error) << formatCell(order, width_order, true);
+        }
+        amrex::Print() << "\n";
+    }
+
+    // pass on the order fitted over every grid: a single pair of grids is easily thrown by where
+    // the interface happens to cut the lattice
+    bool is_pass = true;
+    amrex::Print() << "  fitted orders:";
+    for (const ErrorSeries& e : series)
+    {
+        const amrex::Real order = fittedOrder(e.errors, n_cells);
+        if (!std::isfinite(order)) { continue; }
+        const bool is_met = (order >= e.required_order);
+        is_pass = is_pass && is_met;
+        amrex::Print() << " " << e.label << " " << std::fixed << std::setprecision(2) << order << std::defaultfloat
+                       << (is_met ? "" : " (needs " + std::to_string(e.required_order).substr(0, 4) + ")");
+    }
+    amrex::Print() << " -> " << title << " " << (is_pass ? "PASS" : "FAIL") << "\n";
+    return is_pass;
 }
 
 int runInterfaceBench()
@@ -251,46 +457,49 @@ int runInterfaceBench()
             results.push_back(runInterfaceCase(test_case, config, n_cell));
         }
 
-        // the table, with orders between successive grids
-        amrex::Print() << "\n  " << std::setw(6) << "n" << std::setw(10) << "crossings" << std::setw(9) << "markers"
-                       << std::setw(10) << "|psi(x*)|" << std::setw(7) << "order"
-                       << std::setw(10) << "|psi(m)|" << std::setw(7) << "order"
-                       << std::setw(10) << "|n-n_ex|" << std::setw(7) << "order"
-                       << std::setw(10) << "|K-K_ex|" << std::setw(7) << "order"
-                       << "   spacing least/mean/largest\n";
+        amrex::Vector<int> n_cells;
+        amrex::Vector<amrex::Vector<std::string>> geometry_rows, solve_rows;
+        ErrorSeries crossing_error{"|psi(x*)|", {}, config.min_order};
+        ErrorSeries marker_error{"|psi(m)|", {}, config.min_order};
+        ErrorSeries normal_error{"|n-n_ex|", {}, config.min_order};
+        // the corrections weigh the curvature by delta^2 / h^2 ~ h: it needs one order less
+        ErrorSeries curvature_error{"|K-K_ex|", {}, config.min_order - 1.0};
+        ErrorSeries phi_error{"|phi-ex|", {}, config.min_order};
+        ErrorSeries density_error{"|sig-ex|", {}, config.min_order};
+        ErrorSeries constant_error{"|c-ex|", {}, config.min_order};
 
         bool is_pass = true;
-        for (int g = 0; g < static_cast<int>(results.size()); ++g)
+        for (const InterfaceResult& r : results)
         {
-            const InterfaceResult& r = results[g];
-            amrex::Real order[4] = {std::numeric_limits<amrex::Real>::quiet_NaN(), std::numeric_limits<amrex::Real>::quiet_NaN(),
-                                    std::numeric_limits<amrex::Real>::quiet_NaN(), std::numeric_limits<amrex::Real>::quiet_NaN()};
-            if (g > 0)
-            {
-                const InterfaceResult& c = results[g - 1];
-                order[0] = observedOrder(c.crossing_error, r.crossing_error, c.n_cell, r.n_cell);
-                order[1] = observedOrder(c.marker_error, r.marker_error, c.n_cell, r.n_cell);
-                order[2] = observedOrder(c.normal_error, r.normal_error, c.n_cell, r.n_cell);
-                order[3] = observedOrder(c.curvature_error, r.curvature_error, c.n_cell, r.n_cell);
+            n_cells.push_back(r.n_cell);
+            crossing_error.errors.push_back(r.crossing_error);
+            marker_error.errors.push_back(r.marker_error);
+            normal_error.errors.push_back(r.normal_error);
+            curvature_error.errors.push_back(r.curvature_error);
+            phi_error.errors.push_back(r.phi_error);
+            density_error.errors.push_back(r.density_error);
+            constant_error.errors.push_back(r.constant_error);
 
-                // the corrections weigh the curvature by delta^2 / h^2 ~ h, one order less than
-                // the positions and normals that the traces use
-                for (int q = 0; q < 3; ++q) { is_pass = is_pass && !(order[q] < config.min_order); }
-                is_pass = is_pass && !(order[3] < config.min_order - 1.0);
-            }
-            is_pass = is_pass && (r.marker_spacing[0] >= config.solver_config.marker_spacing * (1.0 - 1.0e-9));
+            std::ostringstream spacing;
+            spacing << std::fixed << std::setprecision(2) << r.marker_spacing[0] << "/" << r.marker_spacing[1] << "/"
+                    << r.marker_spacing[2];
+            geometry_rows.push_back({std::to_string(r.n_crossing), std::to_string(r.n_marker), spacing.str()});
 
-            amrex::Print() << "  " << std::setw(6) << r.n_cell << std::setw(10) << r.n_crossing << std::setw(9) << r.n_marker
-                           << formatCell(r.crossing_error, 10) << formatCell(order[0], 7, true)
-                           << formatCell(r.marker_error, 10) << formatCell(order[1], 7, true)
-                           << formatCell(r.normal_error, 10) << formatCell(order[2], 7, true)
-                           << formatCell(r.curvature_error, 10) << formatCell(order[3], 7, true)
-                           << "   " << std::fixed << std::setprecision(2) << r.marker_spacing[0] << " / "
-                           << r.marker_spacing[1] << " / " << r.marker_spacing[2] << std::defaultfloat << "\n";
+            std::ostringstream solve_time;
+            solve_time << std::fixed << std::setprecision(3) << r.t_solve;
+            solve_rows.push_back({std::to_string(r.n_marker), std::to_string(r.n_iteration)
+                                  + ((r.gmres_status == 0) ? "" : "!"), solve_time.str()});
+
+            is_pass = is_pass && (r.marker_spacing[0] >= config.solver_config.marker_spacing * (1.0 - 1.0e-9))
+                              && (r.gmres_status == 0);
         }
 
-        amrex::Print() << "  geometry -> " << (is_pass ? "PASS" : "FAIL") << " (orders against interface.min_order = "
-                       << config.min_order << ", curvature against one less)\n";
+        is_pass = printConvergenceTable("geometry", n_cells, {"crossings", "markers", "spacing"}, geometry_rows,
+                                        {crossing_error, marker_error, normal_error, curvature_error}) && is_pass;
+        is_pass = printConvergenceTable("solve", n_cells, {"markers", "GMRES", "solve(s)"}, solve_rows,
+                                        {phi_error, density_error, constant_error}) && is_pass;
+
+        amrex::Print() << "  " << test_case.name << " -> " << (is_pass ? "PASS" : "FAIL") << "\n";
         n_fail += is_pass ? 0 : 1;
     }
 

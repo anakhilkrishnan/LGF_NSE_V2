@@ -10,6 +10,14 @@ add_library(LGF_sharp_int_lib STATIC
     surfaceFit.cpp
     InterfaceGeometry.H
     interfaceGeometry.cpp
+    SharpInterfaceUtils.H
+    sharpInterfaceUtils.cpp
+    JumpCorrection.H
+    InterfaceVector.H
+    VolumeSolver.H
+    volumeSolver.cpp
+    SharpInterfacePoisson.H
+    sharpInterfacePoisson.cpp
 )
 
 if(AMReX_GPU_BACKEND STREQUAL "CUDA")

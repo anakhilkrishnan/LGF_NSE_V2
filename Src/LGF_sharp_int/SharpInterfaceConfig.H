@@ -16,7 +16,8 @@
 //   interface.fit_points         markers in the fit of sigma at a crossing     default 7 (2D), 16 (3D)
 //   interface.slope_fit_points   crossings in the fit of a trace's tangential derivative
 //                                                                              default 7 (2D), 16 (3D)
-//   interface.gmres_tol          relative tolerance of the solve for sigma     default 1e-6
+//   interface.fit_weight_power   the fits weigh a point by 1 / distance^power  default 4
+//   interface.gmres_tol          relative tolerance of the solve for sigma     default 1e-10
 //   interface.gmres_max_iter     iterations allowed                            default 500
 //   interface.gmres_restart      Krylov vectors kept between restarts          default 60
 //   interface.gmres_verbose      0 silent, 1 a line per solve, 2 every iteration
@@ -29,7 +30,20 @@ struct SharpInterfaceConfig
     int fit_points = (AMREX_SPACEDIM == 2) ? 7 : 16;
     int slope_fit_points = (AMREX_SPACEDIM == 2) ? 7 : 16;
 
-    amrex::Real gmres_tol = 1.0e-6;
+    // WHY THE FITS ARE WEIGHTED. The unknowns live at the markers, the conditions at the crossings,
+    // and the fit Q between them is the only way a marker's sigma is seen. An unweighted fit
+    // through several markers averages away patterns on the scale of the marker spacing (sigma
+    // alternating from marker to marker): Q, and with it the Galerkin matrix Q^T A, all but
+    // annihilates them, its condition number grows like 1e5 already at 100 markers, GMRES stalls,
+    // and sigma does not converge although phi does. Weighting by distance^-4 keeps each fit close
+    // to interpolating its nearest markers; the condition number then grows like 1/h, as it must
+    // for a single-layer (first-kind) operator, and GMRES needs a few dozen iterations
+    amrex::Real fit_weight_power = 4.0;
+
+    // the Galerkin system is of the first kind: its residual underestimates the error in sigma by
+    // a factor ~ 1/h, so the tolerance must sit well below the discretization error (1e-6 leaves
+    // phi stuck near 1e-5 on a 256^2 grid)
+    amrex::Real gmres_tol = 1.0e-10;
     int gmres_max_iter = 500;
     int gmres_restart = 60;
     int gmres_verbose = 0;
@@ -47,6 +61,7 @@ struct SharpInterfaceConfig
         pp.query("band_width", band_width);
         pp.query("fit_points", fit_points);
         pp.query("slope_fit_points", slope_fit_points);
+        pp.query("fit_weight_power", fit_weight_power);
         pp.query("gmres_tol", gmres_tol);
         pp.query("gmres_max_iter", gmres_max_iter);
         pp.query("gmres_restart", gmres_restart);
