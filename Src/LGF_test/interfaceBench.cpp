@@ -57,7 +57,12 @@ InterfaceBenchConfig readInterfaceBenchConfig()
     config.case_names = {"all"};
     queryList(pp, "cases", config.case_names);
 
+    // the default grids: past every case's coarse-grid regime in 2D, what a workstation holds in 3D
+#if (AMREX_SPACEDIM == 2)
     config.n_cells = {128, 256, 512};
+#else
+    config.n_cells = {32, 64, 128};
+#endif
     queryList(pp, "n_cells", config.n_cells);
 
     for (int d = 0; d < AMREX_SPACEDIM; ++d) { config.domain_lo[d] = -1.0; config.domain_hi[d] = 1.0; }

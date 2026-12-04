@@ -190,11 +190,13 @@ InterfaceProblem interfaceProblem (InterfaceCase interface_case) noexcept
             placeAtHole(problem, 0, 0.45, 0.1, 0.05, problem.bump_at[0]);
             break;
 
-        // two holes, Dirichlet and Neumann, with charges, a dipole and a bump cut by the second
+        // two holes, Dirichlet and Neumann, with charges, a dipole and a bump cut by the second.
+        // Sized so that the holes are 4 cells apart (interface.trace_points) and 10 cells across
+        // on the coarsest 3D grid (32^3)
         case InterfaceCase::mixed_pair:
             problem.n_hole = 2;
-            setHole(problem, 0, 0.3, -0.4, 0.05, 0.02, BoundaryType::dirichlet);
-            setHole(problem, 1, 0.25, 0.45, -0.1, -0.03, BoundaryType::neumann);
+            setHole(problem, 0, 0.33, -0.42, 0.05, 0.02, BoundaryType::dirichlet);
+            setHole(problem, 1, 0.3, 0.47, -0.1, -0.03, BoundaryType::neumann);
             problem.n_charge = 2;
             problem.charge[0] = 0.7;
             problem.charge[1] = -0.4;
@@ -206,7 +208,7 @@ InterfaceProblem interfaceProblem (InterfaceCase interface_case) noexcept
             problem.n_bump = 1;
             problem.bump_amplitude[0] = -3.0;
             problem.bump_radius[0] = 0.3;
-            placeAtHole(problem, 1, 0.0, 0.3, 0.03, problem.bump_at[0]);
+            placeAtHole(problem, 1, 0.0, 0.33, 0.03, problem.bump_at[0]);
             break;
     }
     return problem;

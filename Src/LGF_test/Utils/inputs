@@ -52,9 +52,9 @@ simulate_interface = no
 # dirichlet_constant neumann_constant dirichlet_dipole neumann_dipole dirichlet_source
 # neumann_source mixed_pair, or all
 interface.cases = all
-# grids of the convergence study, cells per direction over interface.domain_lo ... domain_hi
-# (2D: 128 256 512 is past the coarse-grid regime of every case; 3D: 32 64 128 fits a workstation)
-interface.n_cells = 128 256 512
+# grids of the convergence study, cells per direction over interface.domain_lo ... domain_hi;
+# default 128 256 512 in 2D, 32 64 128 in 3D (where n_lookup must be 16, the 3D table's size)
+#interface.n_cells = 128 256 512
 interface.domain_lo = -1.0 -1.0 -1.0
 interface.domain_hi = 1.0 1.0 1.0
 # lgf: free space through lgf.solver; mlmg: AMReX MLMG on the box with the exact solution on its
