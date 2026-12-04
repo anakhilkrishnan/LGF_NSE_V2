@@ -7,6 +7,7 @@
 #include <AMReX_Vector.H>
 
 #include <limits>
+#include <memory>
 #include <string>
 
 #include <InterfaceConditions.H>
@@ -29,8 +30,12 @@
  *        curvature                              |kappa - kappa_exact|, |K_dd - K_dd,exact|
  *        markers                                spacing, and fewer than the exterior irregular nodes
  *      (the exact normal and curvature are finite differences of the exact psi, so any SDF works)
- *   3. the solve (SharpInterfacePoisson.H) with the free-space LGF of lgf.solver behind it,
- *      checked against the exact solution:
+ *   3. the solve (SharpInterfacePoisson.H) with interface.volume_solver behind it, checked
+ *      against the exact solution:
+ *        lgf    the free-space LGF of lgf.solver: the real thing
+ *        mlmg   AMReX's MLMG on the bench's box, with the exact solution on its faces: no far
+ *               field, so it checks the interface code apart from the LGF (and from the 2D
+ *               far-field constant, which it does not need)
  *        phi        max |phi - phi_exact| over the nodes outside every hole
  *        sigma      max |sigma - sigma_exact| over the markers, where sigma has a closed form
  *        c          |c - c_exact|, the 2D far-field constant, when the solve finds it
@@ -61,6 +66,7 @@ struct InterfaceBenchConfig
     int max_grid_size = 16;
 
     amrex::Real min_order = 1.8;
+    std::string volume_solver = "lgf";    // lgf | mlmg
     int n_lookup = 32;
 
     bool write_plot = false;
@@ -109,6 +115,14 @@ void fillInterfaceSource(amrex::MultiFab& source, const amrex::Geometry& geom, I
 
 // phi_exact of the case at the cell centres of phi_exact (valid cells)
 void fillExactSolution(amrex::MultiFab& phi_exact, const amrex::Geometry& geom, InterfaceCase interface_case);
+
+// phi_exact on the domain faces, in the ghost cells outside the domain (MLMG's Dirichlet data)
+void fillFaceValues(amrex::MultiFab& face_values, const amrex::Geometry& geom, InterfaceCase interface_case);
+
+// the volume solver named by interface.volume_solver, on the layout of geom and ba
+std::unique_ptr<VolumeSolver> makeBenchVolumeSolver(const InterfaceBenchConfig& config, const amrex::Geometry& geom,
+                                                    const amrex::BoxArray& ba, const amrex::DistributionMapping& dm,
+                                                    InterfaceCase interface_case);
 
 // the geometry against the exact interface
 void checkInterfaceGeometry(const InterfaceGeometry& geometry, InterfaceCase interface_case, InterfaceResult& result);

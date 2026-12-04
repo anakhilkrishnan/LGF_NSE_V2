@@ -4,6 +4,7 @@
 #include <AMReX_BoxArray.H>
 #include <AMReX_Geometry.H>
 #include <AMReX_MultiFab.H>
+#include <AMReX_MLPoisson.H>
 
 #include <memory>
 #include <string>
@@ -74,6 +75,38 @@ class LGFVolumeSolver : public VolumeSolver
 
         // the 2D far-field offset per unit charge, C - ln(h) / (2 pi); zero in 3D
         static amrex::Real farFieldOffset(amrex::Real h);
+};
+
+/**
+ * A bounded solve with AMReX's MLMG (MLPoisson): L_h u = f on a layout covering the whole
+ * domain, u given on the domain faces. Not free space, so it says nothing about the far field;
+ * it is here to check the interface code on its own. Given the exact solution on the faces, the
+ * sharp-interface solve must converge to the same phi and sigma as with the LGF.
+ *
+ * boundary_values holds the Dirichlet data in its ghost cells, at the face centres (MLMG's
+ * convention for cell-centred Dirichlet data); the homogeneous solve uses zero instead.
+ */
+class MLMGVolumeSolver : public VolumeSolver
+{
+    private:
+
+        amrex::Geometry geom;
+        amrex::MultiFab boundary_values;
+        amrex::MultiFab zero_values;
+        std::unique_ptr<amrex::MLPoisson> poisson_operator;
+        amrex::Real tol_rel = 1.0e-12;
+
+    public:
+
+        MLMGVolumeSolver(const amrex::Geometry& geom_in, const amrex::MultiFab& boundary_values_in,
+                         amrex::Real tol_rel_in = 1.0e-12);
+
+        void solve(const amrex::MultiFab& source, amrex::MultiFab& target, const amrex::BoxArray& support_ba,
+                   bool is_homogeneous) override;
+
+        bool hasFreeConstant() const override { return false; }
+
+        std::string name() const override { return "mlmg"; }
 };
 
 #endif

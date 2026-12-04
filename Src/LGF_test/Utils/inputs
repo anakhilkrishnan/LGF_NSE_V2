@@ -55,7 +55,10 @@ interface.cases = all
 interface.n_cells = 64 128 256
 interface.domain_lo = -1.0 -1.0 -1.0
 interface.domain_hi = 1.0 1.0 1.0
-# every error must converge at least this fast between successive grids
+# lgf: free space through lgf.solver; mlmg: AMReX MLMG on the box with the exact solution on its
+# faces, to check the interface code without the LGF
+interface.volume_solver = lgf
+# the order fitted over all grids must reach this for every error (curvature: one less)
 interface.min_order = 1.8
 # geometry and markers (Src/LGF_sharp_int/SharpInterfaceConfig.H for the rest)
 interface.levelset_degree = 3

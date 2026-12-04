@@ -64,6 +64,7 @@ InterfaceBenchConfig readInterfaceBenchConfig()
     pp.query("max_grid_size", config.max_grid_size);
 
     pp.query("min_order", config.min_order);
+    pp.query("volume_solver", config.volume_solver);
     pp.query("write_plot", config.write_plot);
     pp.query("plot_prefix", config.plot_prefix);
 
@@ -73,6 +74,8 @@ InterfaceBenchConfig readInterfaceBenchConfig()
     config.solver_config.readInputs();
 
     AMREX_ALWAYS_ASSERT_WITH_MESSAGE(!config.n_cells.empty(), "interface.n_cells needs at least one grid");
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(config.volume_solver == "lgf" || config.volume_solver == "mlmg",
+        "interface.volume_solver must be lgf or mlmg");
     for (int d = 1; d < AMREX_SPACEDIM; ++d)
     {
         AMREX_ALWAYS_ASSERT_WITH_MESSAGE(std::abs((config.domain_hi[d] - config.domain_lo[d])
@@ -135,6 +138,52 @@ void fillExactSolution(amrex::MultiFab& phi_exact, const amrex::Geometry& geom, 
     {
         return interfaceExactSolution(interface_case, x, y, z);
     });
+}
+
+void fillFaceValues(amrex::MultiFab& face_values, const amrex::Geometry& geom, InterfaceCase interface_case)
+{
+    const auto problo = geom.ProbLoArray();
+    const auto probhi = geom.ProbHiArray();
+    const auto dx = geom.CellSizeArray();
+    const amrex::Box domain = geom.Domain();
+    const auto dom_lo = amrex::lbound(domain);
+    const auto dom_hi = amrex::ubound(domain);
+
+    face_values.setVal(0.0);
+    for (amrex::MFIter mfi(face_values); mfi.isValid(); ++mfi)
+    {
+        const auto values = face_values.array(mfi);
+        amrex::ParallelFor(mfi.fabbox(), [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+        {
+            // a ghost cell outside the domain stands for the face it touches
+            const int index[3] = {i, j, k};
+            const int lo[3] = {dom_lo.x, dom_lo.y, dom_lo.z};
+            const int hi[3] = {dom_hi.x, dom_hi.y, dom_hi.z};
+            amrex::Real x[3] = {0.0, 0.0, 0.0};
+            bool is_outside = false;
+            for (int d = 0; d < AMREX_SPACEDIM; ++d)
+            {
+                if (index[d] < lo[d]) { x[d] = problo[d]; is_outside = true; }
+                else if (index[d] > hi[d]) { x[d] = probhi[d]; is_outside = true; }
+                else { x[d] = problo[d] + (index[d] + 0.5) * dx[d]; }
+            }
+            if (is_outside) { values(i, j, k) = interfaceExactSolution(interface_case, x[0], x[1], x[2]); }
+        });
+    }
+}
+
+std::unique_ptr<VolumeSolver> makeBenchVolumeSolver(const InterfaceBenchConfig& config, const amrex::Geometry& geom,
+                                                    const amrex::BoxArray& ba, const amrex::DistributionMapping& dm,
+                                                    InterfaceCase interface_case)
+{
+    if (config.volume_solver == "mlmg")
+    {
+        amrex::MultiFab face_values(ba, dm, 1, 1);
+        fillFaceValues(face_values, geom, interface_case);
+        return std::make_unique<MLMGVolumeSolver>(geom, face_values);
+    }
+
+    return std::make_unique<LGFVolumeSolver>(makeLGFPoissonSolver(geom, ba, config.n_lookup, SHARP_TRACE_GHOST), geom);
 }
 
 namespace
@@ -245,7 +294,7 @@ namespace
         amrex::Vector<BoundaryType> boundary_types;
         for (int id = 0; id < n_interface; ++id) { boundary_types.push_back(interfaceBoundaryType(test_case.id, id)); }
 
-        // the geometry, and the solver: the free-space LGF behind the interface solve
+        // the geometry, and the volume solver behind the interface solve
         std::unique_ptr<InterfaceGeometry> geometry;
         std::unique_ptr<VolumeSolver> volume_solver;
         result.t_setup = timedCall([&] ()
@@ -253,8 +302,7 @@ namespace
             amrex::MultiFab psi(ba, dm, n_interface, config.solver_config.psiGhost());
             fillLevelSet(psi, geom, test_case.id);
             geometry = std::make_unique<InterfaceGeometry>(geom, ba, dm, psi, config.solver_config);
-            volume_solver = std::make_unique<LGFVolumeSolver>(
-                makeLGFPoissonSolver(geom, ba, config.n_lookup, SHARP_TRACE_GHOST), geom);
+            volume_solver = makeBenchVolumeSolver(config, geom, ba, dm, test_case.id);
         });
         geometry->printSummary();
         checkInterfaceGeometry(*geometry, test_case.id, result);
@@ -442,8 +490,9 @@ int runInterfaceBench()
     const amrex::Vector<InterfaceTestCase> suite = loadInterfaceSuite(config.case_names);
 
     amrex::Print() << "Sharp-interface bench: " << suite.size() << " case(s) on " << config.n_cells.size()
-                   << " grid(s), interpolant of psi of degree " << config.solver_config.levelset_degree
-                   << ", marker spacing " << config.solver_config.marker_spacing << " cells\n";
+                   << " grid(s), volume solver " << config.volume_solver << ", interpolant of psi of degree "
+                   << config.solver_config.levelset_degree << ", marker spacing "
+                   << config.solver_config.marker_spacing << " cells\n";
 
     int n_fail = 0;
     for (const InterfaceTestCase& test_case : suite)
