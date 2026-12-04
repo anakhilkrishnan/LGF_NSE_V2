@@ -15,8 +15,9 @@
 #include <SharpInterfaceTypes.H>
 #include <SparseRows.H>
 
-// ghost cells the traces read: the exterior nodes of a crossing reach three nodes past the arm
-inline constexpr int SHARP_TRACE_GHOST = 3;
+// ghost cells the traces read: the exterior nodes of a crossing reach up to four nodes past the
+// low end of the arm (interface.trace_points = 4)
+inline constexpr int SHARP_TRACE_GHOST = 4;
 // cells between an interface and the edge of the layout, below which corrections or traces
 // would fall outside it
 inline constexpr int SHARP_LAYOUT_MARGIN = 4;
@@ -58,8 +59,8 @@ inline constexpr int SHARP_LAYOUT_MARGIN = 4;
  * WHAT IT REFUSES
  *
  *   an interface within SHARP_LAYOUT_MARGIN cells of the edge of the layout, two interfaces (or
- *   two sides of one) closer than three cells along a grid line, and an interface with too few
- *   markers for a quadratic fit. Each aborts with the reason.
+ *   two sides of one) closer than interface.trace_points cells along a grid line, and an
+ *   interface with too few markers for a quadratic fit. Each aborts with the reason.
  */
 class InterfaceGeometry
 {

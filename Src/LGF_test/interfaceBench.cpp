@@ -479,17 +479,25 @@ bool printConvergenceTable(const std::string& title, const amrex::Vector<int>& n
         amrex::Print() << "\n";
     }
 
-    // pass on the order fitted over every grid: a single pair of grids is easily thrown by where
-    // the interface happens to cut the lattice
+    // an error passes when either the order fitted over every grid or the order between the two
+    // finest grids reaches its requirement: the fit rides out where the interface happens to cut
+    // each lattice, the finest pair a coarsest grid that does not yet resolve the holes. A method
+    // of lower order fails both
     bool is_pass = true;
-    amrex::Print() << "  fitted orders:";
+    amrex::Print() << "  orders (fitted / finest pair):";
+    const int n_grid = static_cast<int>(n_cells.size());
     for (const ErrorSeries& e : series)
     {
-        const amrex::Real order = fittedOrder(e.errors, n_cells);
-        if (!std::isfinite(order)) { continue; }
-        const bool is_met = (order >= e.required_order);
+        const amrex::Real fitted = fittedOrder(e.errors, n_cells);
+        if (!std::isfinite(fitted)) { continue; }
+        const amrex::Real finest = observedOrder(e.errors[n_grid - 2], e.errors[n_grid - 1],
+                                                 n_cells[n_grid - 2], n_cells[n_grid - 1]);
+        // an error already at the floor the GMRES tolerance leaves has no order left to show
+        const bool is_at_floor = (e.errors[n_grid - 1] <= ERROR_FLOOR);
+        const bool is_met = is_at_floor || (fitted >= e.required_order) || (finest >= e.required_order);
         is_pass = is_pass && is_met;
-        amrex::Print() << " " << e.label << " " << std::fixed << std::setprecision(2) << order << std::defaultfloat
+        amrex::Print() << " " << e.label << " " << std::fixed << std::setprecision(2) << fitted << "/" << finest
+                       << std::defaultfloat << (is_at_floor ? " (at floor)" : "")
                        << (is_met ? "" : " (needs " + std::to_string(e.required_order).substr(0, 4) + ")");
     }
     amrex::Print() << " -> " << title << " " << (is_pass ? "PASS" : "FAIL") << "\n";
@@ -526,8 +534,7 @@ int runInterfaceBench()
         // the corrections weigh the curvature by delta^2 / h^2 ~ h: it needs one order less
         ErrorSeries curvature_error{"|K-K_ex|", {}, config.min_order - 1.0};
         ErrorSeries phi_error{"|phi-ex|", {}, config.min_order};
-        // sigma by its rms (see InterfaceBench.H); the max is shown, not required
-        ErrorSeries density_error{"max|sig|", {}, 0.0};
+        ErrorSeries density_error{"max|sig|", {}, config.min_order};
         ErrorSeries density_rms{"rms|sig|", {}, config.min_order};
         ErrorSeries constant_error{"|c-ex|", {}, config.min_order};
 

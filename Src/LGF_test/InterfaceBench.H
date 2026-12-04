@@ -42,16 +42,17 @@
  *        c          |c - c_exact|, the 2D far-field constant, when the solve finds it
  *      and GMRES must converge.
  *
- * PASS: the order fitted over all grids reaches interface.min_order for every error, except the
- * curvature, which the corrections weigh by delta^2 / h^2 ~ h and so needs one order less; GMRES
- * converges on every grid; markers keep their spacing. With a single grid only the sanity checks
- * apply. Expect 4 (positions), 3 (normals) and 2 (curvature) with the cubic interpolant of psi,
+ * PASS: for every error, the order fitted over all grids or the order between the two finest grids
+ * reaches interface.min_order (the fit rides out where the interface cuts each lattice, the finest
+ * pair a coarsest grid that does not yet resolve the holes); the curvature, which the corrections
+ * weigh by delta^2 / h^2 ~ h, needs one order less; GMRES converges on every grid; markers keep
+ * their spacing. With a single grid only the sanity checks apply. Expect 4 (positions), 3 (normals) and 2 (curvature) with the cubic interpolant of psi,
  * and 2 for phi and sigma.
  *
- * sigma is judged by its rms over the markers: it lives on an irregular point set, and where it
- * varies along the interface its error is rough from marker to marker, largest where the surface
- * slope of sigma is (2D cos(theta) data: rms order 2.0 to 1024^2, max order 1.5 to 1.75 and
- * still rising). The max is printed alongside.
+ * sigma is checked in both its max and its rms over the markers. With the quadratic trace
+ * (interface.trace_points = 3) the max converges more slowly where sigma varies along the
+ * interface (2D cos(theta) data: max order 1.5 to 1.75, rms 2.0, to 1024^2): its error is rough
+ * from marker to marker. The cubic trace, the default, removes that.
  */
 
 // one bench case: which problem, and what it is there to test
@@ -138,6 +139,11 @@ void checkInterfaceGeometry(const InterfaceGeometry& geometry, InterfaceCase int
 void checkInterfaceSolution(const SharpInterfacePoisson& poisson, const amrex::MultiFab& phi,
                             const amrex::MultiFab& phi_exact, InterfaceCase interface_case, InterfaceResult& result);
 
+// errors at or below this on the finest grid pass whatever their order: GMRES (interface.gmres_tol
+// = 1e-10 of a right-hand side of norm ~10 to 1000) leaves about this much behind (the 2D far-field
+// constant reaches it with the cubic trace)
+inline constexpr amrex::Real ERROR_FLOOR = 1.0e-8;
+
 // one error measured on every grid (NaN where it was not), and the order it must converge at
 struct ErrorSeries
 {
@@ -153,7 +159,8 @@ amrex::Real observedOrder(amrex::Real e_coarse, amrex::Real e_fine, int n_coarse
 amrex::Real fittedOrder(const amrex::Vector<amrex::Real>& errors, const amrex::Vector<int>& n_cells);
 
 // n, the extra columns (one row of strings per grid), every error with its order between
-// successive grids, then the fitted orders; true when each fitted order meets its requirement
+// successive grids, then the fitted and finest-pair orders; true when, for each error, either
+// meets its requirement
 bool printConvergenceTable(const std::string& title, const amrex::Vector<int>& n_cells,
                            const amrex::Vector<std::string>& extra_header,
                            const amrex::Vector<amrex::Vector<std::string>>& extra_rows,

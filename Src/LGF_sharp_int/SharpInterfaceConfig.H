@@ -16,6 +16,8 @@
 //   interface.fit_points         markers in the fit of sigma at a crossing     default 7 (2D), 16 (3D)
 //   interface.slope_fit_points   crossings in the fit of a trace's tangential derivative
 //                                                                              default 7 (2D), 16 (3D)
+//   interface.trace_points       3 | 4: exterior nodes in the one-sided polynomial along an arm
+//                                that reads phi at a crossing (JumpCorrection.H)  default 4
 //   interface.fit_weight_power   the marker fit weighs a marker by 1 / distance^power
 //                                                                              default 4
 //   interface.slope_fit_weight_power   the same, for the slope fit over crossings
@@ -44,6 +46,12 @@ struct SharpInterfaceConfig
     // and sigma does not converge although phi does. Weighting by distance^-4 keeps each fit close
     // to interpolating its nearest markers; the condition number then grows like 1/h, as it must
     // for a single-layer (first-kind) operator, and GMRES needs a few dozen iterations
+    // the cubic trace (4 points) reads phi at O(h^4) and its slope at O(h^3), the quadratic one
+    // order less of each. Both converge at second order; the cubic cuts the error several times on
+    // coarse grids (3D, 64^3: phi 3.7e-3 -> 8.6e-4 for cos(theta) Neumann data), and needs holes
+    // four cells apart instead of three
+    int trace_points = 4;
+
     amrex::Real fit_weight_power = 4.0;
 
     // the slope fit is the opposite case: it differentiates a trace that is smooth along the
@@ -82,6 +90,7 @@ struct SharpInterfaceConfig
         pp.query("band_width", band_width);
         pp.query("fit_points", fit_points);
         pp.query("slope_fit_points", slope_fit_points);
+        pp.query("trace_points", trace_points);
         pp.query("fit_weight_power", fit_weight_power);
         pp.query("slope_fit_weight_power", slope_fit_weight_power);
         pp.query("gmres_tol", gmres_tol);
@@ -101,6 +110,7 @@ struct SharpInterfaceConfig
         AMREX_ALWAYS_ASSERT_WITH_MESSAGE(gmres_tol > 0.0 && gmres_max_iter > 0 && gmres_restart > 0,
             "inputs: interface.gmres_tol, gmres_max_iter and gmres_restart must be positive");
         AMREX_ALWAYS_ASSERT_WITH_MESSAGE(row_scale_probes >= 0, "inputs: interface.row_scale_probes must not be negative");
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(trace_points == 3 || trace_points == 4, "inputs: interface.trace_points must be 3 or 4");
     }
 };
 

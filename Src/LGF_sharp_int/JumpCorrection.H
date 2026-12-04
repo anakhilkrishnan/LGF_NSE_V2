@@ -23,42 +23,61 @@
 // with chi = +1 at the exterior end and -1 at the interior end: the hat-function moment of the
 // jumps along the arm, applied as a source so the volume solve stays untouched.
 //
-// THE TRACE. The boundary condition reads phi from the exterior side only, through the quadratic
-// along the arm through the exterior node e0 and the two beyond it: value at x* and slope along
-// +e_d. theta (in cells) is the distance from e0 to x*:
+// THE TRACE. The boundary condition reads phi from the exterior side only, through the
+// polynomial along the arm through the exterior node e0 and the n - 1 beyond it (n = 3: the
+// quadratic, value O(h^3) and slope O(h^2); n = 4: the cubic, one order better each), evaluated
+// at x* and differentiated along +e_d. With the nodes at u_m = theta + m cells from x* (theta the
+// distance from e0) and l_m their Lagrange basis in u,
 //
-//   value  l = ((theta + 1)(theta + 2) / 2,  -theta (theta + 2),  theta (theta + 1) / 2)
-//   slope  -(step / h) ((2 theta + 3) / 2,  -(2 theta + 2),  (2 theta + 1) / 2)
+//   value  sum_m l_m(0) phi_m,    slope  (step / h) sum_m l_m'(0) phi_m,
 //
 // step = +1 when the exterior lies at the high end of the arm (the nodes run e0 + m step e_d).
+// For n = 3: l(0) = ((theta + 1)(theta + 2) / 2, -theta (theta + 2), theta (theta + 1) / 2).
+
+inline constexpr int SHARP_MAX_TRACE_POINTS = 4;
 
 // the exterior node of a crossing, the step along the arm away from the interface, and the
-// weights of its trace on e0, e0 + step e_d and e0 + 2 step e_d
+// weights of its trace on e0, e0 + step e_d, ..., e0 + (n_point - 1) step e_d
 struct ArmTrace
 {
     amrex::IntVect e0;
     int step = 1;
-    amrex::Real value_weight[3] = {};
-    amrex::Real slope_weight[3] = {};
+    int n_point = 3;
+    amrex::Real value_weight[SHARP_MAX_TRACE_POINTS] = {};
+    amrex::Real slope_weight[SHARP_MAX_TRACE_POINTS] = {};
 };
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
-ArmTrace armTrace(const CrossingPoint& cp, amrex::Real h)
+ArmTrace armTrace(const CrossingPoint& cp, amrex::Real h, int n_point)
 {
     ArmTrace tr;
     const amrex::IntVect e_dir = amrex::IntVect::TheDimensionVector(cp.dir);
     tr.step = cp.is_exterior_high ? 1 : -1;
     tr.e0 = cp.is_exterior_high ? cp.low_node + e_dir : cp.low_node;
+    tr.n_point = n_point;
 
+    // nodes at u_m = theta + m cells from x*, away from the interface; u grows along step e_dir,
+    // so d/dx_dir = (step / h) d/du
     const amrex::Real theta = cp.is_exterior_high ? 1.0 - cp.arm_fraction : cp.arm_fraction;
-    tr.value_weight[0] = 0.5 * (theta + 1.0) * (theta + 2.0);
-    tr.value_weight[1] = -theta * (theta + 2.0);
-    tr.value_weight[2] = 0.5 * theta * (theta + 1.0);
-
-    const amrex::Real scale = -tr.step / h;
-    tr.slope_weight[0] = scale * (theta + 1.5);
-    tr.slope_weight[1] = scale * (-2.0 * theta - 2.0);
-    tr.slope_weight[2] = scale * (theta + 0.5);
+    amrex::Real u[SHARP_MAX_TRACE_POINTS];
+    for (int m = 0; m < n_point; ++m) { u[m] = theta + m; }
+    for (int m = 0; m < n_point; ++m)
+    {
+        amrex::Real value = 1.0, slope = 0.0;
+        for (int j = 0; j < n_point; ++j)
+        {
+            if (j == m) { continue; }
+            amrex::Real term = 1.0 / (u[m] - u[j]);
+            for (int l = 0; l < n_point; ++l)
+            {
+                if (l != m && l != j) { term *= (0.0 - u[l]) / (u[m] - u[l]); }
+            }
+            slope += term;
+            value *= (0.0 - u[j]) / (u[m] - u[j]);
+        }
+        tr.value_weight[m] = value;
+        tr.slope_weight[m] = tr.step / h * slope;
+    }
     return tr;
 }
 

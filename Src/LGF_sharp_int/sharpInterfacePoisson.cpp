@@ -140,6 +140,7 @@ void SharpInterfacePoisson::extractTraces(const amrex::MultiFab& u, amrex::Gpu::
 
     const CrossingPoint* crossings = geometry.deviceCrossings();
     const amrex::Real h = geometry.cellSize();
+    const int n_trace = geometry.getConfig().trace_points;
     for (amrex::MFIter mfi(u); mfi.isValid(); ++mfi)
     {
         const auto [first, last] = geometry.crossingRange(mfi.index());
@@ -150,11 +151,11 @@ void SharpInterfacePoisson::extractTraces(const amrex::MultiFab& u, amrex::Gpu::
         {
             const int a = first + q;
             const CrossingPoint& cp = crossings[a];
-            const ArmTrace tr = armTrace(cp, h);
+            const ArmTrace tr = armTrace(cp, h, n_trace);
             const amrex::IntVect e_dir = amrex::IntVect::TheDimensionVector(cp.dir);
 
             amrex::Real v = 0.0, dv = 0.0;
-            for (int m = 0; m < 3; ++m)
+            for (int m = 0; m < tr.n_point; ++m)
             {
                 const amrex::Real u_m = field(tr.e0 + (m * tr.step) * e_dir);
                 v += tr.value_weight[m] * u_m;

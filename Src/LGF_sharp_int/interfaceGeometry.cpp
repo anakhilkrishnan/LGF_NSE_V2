@@ -467,12 +467,13 @@ void InterfaceGeometry::buildHoleMask(const amrex::MultiFab& psi)
 
 void InterfaceGeometry::checkExteriorNodes() const
 {
-    // the trace of a crossing reads its exterior node and the two beyond it, which must all be
-    // outside every interface
+    // the trace of a crossing reads its exterior node and the trace_points - 1 beyond it, which
+    // must all be outside every interface
     amrex::Gpu::DeviceScalar<int> n_bad(0);
     int* p_bad = n_bad.dataPtr();
     const CrossingPoint* crossings = d_crossings.dataPtr();
     const amrex::Real cell_size = h;
+    const int n_trace = config.trace_points;
 
     for (amrex::MFIter mfi(hole_mask); mfi.isValid(); ++mfi)
     {
@@ -483,9 +484,9 @@ void InterfaceGeometry::checkExteriorNodes() const
         amrex::ParallelFor(last - first, [=] AMREX_GPU_DEVICE (int a) noexcept
         {
             const CrossingPoint& cp = crossings[first + a];
-            const ArmTrace tr = armTrace(cp, cell_size);
+            const ArmTrace tr = armTrace(cp, cell_size, n_trace);
             const amrex::IntVect e_dir = amrex::IntVect::TheDimensionVector(cp.dir);
-            for (int m = 0; m < 3; ++m)
+            for (int m = 0; m < tr.n_point; ++m)
             {
                 if (mask(tr.e0 + (m * tr.step) * e_dir) != 0.0) { amrex::HostDevice::Atomic::Add(p_bad, 1); }
             }
@@ -495,8 +496,9 @@ void InterfaceGeometry::checkExteriorNodes() const
     int n_bad_all = n_bad.dataValue();
     amrex::ParallelDescriptor::ReduceIntSum(n_bad_all);
     AMREX_ALWAYS_ASSERT_WITH_MESSAGE(n_bad_all == 0,
-        "InterfaceGeometry: " + std::to_string(n_bad_all) + " crossing(s) have a hole within three nodes on their "
-        "exterior side; interfaces must be at least three cells apart along every grid line");
+        "InterfaceGeometry: " + std::to_string(n_bad_all) + " crossing(s) have a hole within "
+        + std::to_string(config.trace_points) + " nodes on their exterior side; interfaces must be at least that many "
+        "cells apart along every grid line (or lower interface.trace_points)");
 }
 
 void InterfaceGeometry::countIrregularNodes()
