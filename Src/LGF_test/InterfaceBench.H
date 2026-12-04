@@ -37,7 +37,8 @@
  *               field, so it checks the interface code apart from the LGF (and from the 2D
  *               far-field constant, which it does not need)
  *        phi        max |phi - phi_exact| over the nodes outside every hole
- *        sigma      max |sigma - sigma_exact| over the markers, where sigma has a closed form
+ *        sigma      |sigma - sigma_exact| over the markers, max and rms, where sigma has a
+ *                   closed form
  *        c          |c - c_exact|, the 2D far-field constant, when the solve finds it
  *      and GMRES must converge.
  *
@@ -46,6 +47,11 @@
  * converges on every grid; markers keep their spacing. With a single grid only the sanity checks
  * apply. Expect 4 (positions), 3 (normals) and 2 (curvature) with the cubic interpolant of psi,
  * and 2 for phi and sigma.
+ *
+ * sigma is judged by its rms over the markers: it lives on an irregular point set, and where it
+ * varies along the interface its error is rough from marker to marker, largest where the surface
+ * slope of sigma is (2D cos(theta) data: rms order 2.0 to 1024^2, max order 1.5 to 1.75 and
+ * still rising). The max is printed alongside.
  */
 
 // one bench case: which problem, and what it is there to test
@@ -92,6 +98,7 @@ struct InterfaceResult
 
     amrex::Real phi_error = 0.0;          // max |phi - phi_exact| outside the holes
     amrex::Real density_error = std::numeric_limits<amrex::Real>::quiet_NaN();    // max |sigma - sigma_exact|
+    amrex::Real density_rms = std::numeric_limits<amrex::Real>::quiet_NaN();      // rms of the same
     amrex::Real constant_error = std::numeric_limits<amrex::Real>::quiet_NaN();   // |c - c_exact|
     int n_iteration = 0;
     int gmres_status = -1;

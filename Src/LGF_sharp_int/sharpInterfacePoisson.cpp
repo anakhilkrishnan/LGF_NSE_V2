@@ -209,7 +209,68 @@ void SharpInterfacePoisson::assembleRows(const amrex::Real* constant)
 
 void SharpInterfacePoisson::applyOperator(const InterfaceVector& x, InterfaceVector& y)
 {
-    BL_PROFILE("SharpInterfacePoisson::applyOperator()");
+    applyGalerkinOperator(x, y);
+    scaleRows(y);
+}
+
+void SharpInterfacePoisson::scaleRows(InterfaceVector& y) const
+{
+    if (!is_row_scale_set) { return; }
+    const amrex::Real* scale = row_scale.dataPtr();
+    amrex::Real* p_y = y.data();
+    amrex::ParallelFor(geometry.nMarker(), [=] AMREX_GPU_DEVICE (int m) noexcept { p_y[m] *= scale[m]; });
+}
+
+void SharpInterfacePoisson::computeRowScale()
+{
+    BL_PROFILE("SharpInterfacePoisson::computeRowScale()");
+
+    const int n_marker = geometry.nMarker();
+    const int n_probe = geometry.getConfig().row_scale_probes;
+    const amrex::Vector<MarkerPoint>& markers = geometry.hostMarkers();
+
+    interface_row_scale.assign(geometry.nInterface(), 1.0);
+    if (n_probe > 0)
+    {
+        InterfaceVector unit(nUnknown());
+        InterfaceVector column(nUnknown());
+        for (int id = 0; id < geometry.nInterface(); ++id)
+        {
+            amrex::Vector<int> on_interface;
+            for (int m = 0; m < n_marker; ++m) { if (markers[m].interface_id == id) { on_interface.push_back(m); } }
+
+            // markers come sorted by the node they were seeded from: evenly spaced indices are
+            // spread over the interface
+            const int n_sample = amrex::min(n_probe, static_cast<int>(on_interface.size()));
+            amrex::Real diagonal_sum = 0.0;
+            for (int q = 0; q < n_sample; ++q)
+            {
+                const int m = on_interface[(q * static_cast<int>(on_interface.size())) / n_sample];
+                InterfaceVectorOperations::setToZero(unit);
+                amrex::Real* p_unit = unit.data();
+                amrex::ParallelFor(1, [=] AMREX_GPU_DEVICE (int) noexcept { p_unit[m] = 1.0; });
+
+                applyGalerkinOperator(unit, column);
+                amrex::Real diagonal = 0.0;
+                amrex::Gpu::copy(amrex::Gpu::deviceToHost, column.deviceVector().begin() + m,
+                                 column.deviceVector().begin() + m + 1, &diagonal);
+                diagonal_sum += diagonal;
+            }
+            const amrex::Real mean_diagonal = agreeOverRanks(diagonal_sum / amrex::max(n_sample, 1));
+            if (n_sample > 0 && mean_diagonal != 0.0) { interface_row_scale[id] = 1.0 / mean_diagonal; }
+        }
+    }
+
+    amrex::Vector<amrex::Real> h_scale(n_marker);
+    for (int m = 0; m < n_marker; ++m) { h_scale[m] = interface_row_scale[markers[m].interface_id]; }
+    row_scale.resize(n_marker);
+    amrex::Gpu::copy(amrex::Gpu::hostToDevice, h_scale.begin(), h_scale.end(), row_scale.begin());
+    is_row_scale_set = true;
+}
+
+void SharpInterfacePoisson::applyGalerkinOperator(const InterfaceVector& x, InterfaceVector& y)
+{
+    BL_PROFILE("SharpInterfacePoisson::applyGalerkinOperator()");
 
     buildVolumeSource(x.data(), false, volume_source);
     volume_solver.solve(volume_source, volume_field, geometry.correctionBoxArray(), true);
@@ -275,7 +336,9 @@ void SharpInterfacePoisson::solve(const amrex::MultiFab& source, amrex::MultiFab
         amrex::ParallelFor(1, [=] AMREX_GPU_DEVICE (int) noexcept { *p_rhs = charge_left; });
     }
 
-    // sigma (and c)
+    // sigma (and c), with each interface's rows scaled
+    if (!is_row_scale_set) { computeRowScale(); }
+    scaleRows(rhs);
     const SharpInterfaceConfig& config = geometry.getConfig();
     InterfaceDensityOperator density_operator(*this);
     amrex::GMRES<InterfaceVector, InterfaceDensityOperator> gmres;

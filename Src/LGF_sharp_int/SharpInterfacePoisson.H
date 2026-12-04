@@ -34,7 +34,10 @@
  *                                                   slope of the trace from neighbouring crossings)
  *
  * and are tested with the marker fit Q (Galerkin), Q^T rows = Q^T data, which is square. The
- * sign weighting makes the Neumann rows of one sign on every arm, which keeps Q^T A definite.
+ * sign weighting makes the Neumann rows of one sign on every arm, which keeps Q^T A definite;
+ * each interface's Galerkin rows are then scaled by the reciprocal of their mean diagonal entry
+ * (computeRowScale(), SharpInterfaceConfig.H), so that Dirichlet and Neumann interfaces in one
+ * system do not straddle zero.
  *
  * THE SOLVE (solve())
  *
@@ -81,6 +84,11 @@ class SharpInterfacePoisson
         amrex::MultiFab volume_field;       // SHARP_TRACE_GHOST ghost cells
         amrex::BoxArray source_ba;          // boxes holding f~ or a correction, for the current solve
 
+        // GMRES's row scale of each marker's Galerkin row (computeRowScale()), on the device
+        amrex::Gpu::DeviceVector<amrex::Real> row_scale;
+        amrex::Vector<amrex::Real> interface_row_scale;
+        bool is_row_scale_set = false;
+
         // the last solve
         InterfaceVector unknowns;
         amrex::Real free_constant = 0.0;
@@ -126,8 +134,20 @@ class SharpInterfacePoisson
         // in private member functions; each is collective over the ranks
 
         // y = A x: rows of the volume solve of R_h Q sigma (+ c), tested with Q^T; the charge row
-        // last when c is unknown
+        // last when c is unknown. applyOperator() is what GMRES solves with, the Galerkin rows
+        // scaled by the row scale; applyGalerkinOperator() leaves them unscaled
         void applyOperator(const InterfaceVector& x, InterfaceVector& y);
+        void applyGalerkinOperator(const InterfaceVector& x, InterfaceVector& y);
+
+        // each interface's row scale, 1 / (its mean diagonal entry of the Galerkin operator) over
+        // up to row_scale_probes markers spread along it; one homogeneous volume solve per probe
+        void computeRowScale();
+
+        // the Galerkin entries of y (the first nMarker()) times the row scale
+        void scaleRows(InterfaceVector& y) const;
+
+        // getter: the row scale of each interface (after the first solve)
+        const amrex::Vector<amrex::Real>& interfaceRowScale() const { return interface_row_scale; }
 
         // out = R_h Q sigma_marker (none when null) + (f~ + C_f when is_with_source), summed over
         // boxes, ghost cells filled

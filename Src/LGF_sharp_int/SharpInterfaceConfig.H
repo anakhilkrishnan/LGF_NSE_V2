@@ -25,6 +25,9 @@
 //   interface.gmres_restart      Krylov vectors kept between restarts          default 60
 //   interface.gmres_verbose      0 silent, 1 a line per solve, 2 every iteration
 //                                                                              default 0
+//   interface.row_scale_probes   markers per interface whose diagonal entry sets that
+//                                interface's row scale; 0 leaves the rows unscaled
+//                                                                              default 4
 struct SharpInterfaceConfig
 {
     int levelset_degree = 3;
@@ -57,6 +60,15 @@ struct SharpInterfaceConfig
     int gmres_restart = 60;
     int gmres_verbose = 0;
 
+    // WHY THE ROWS ARE SCALED. Dirichlet rows test a first-kind operator (single layer: entries
+    // ~ h, negative definite), Neumann rows a second-kind one (entries ~ 1, positive definite).
+    // With both in one system the spectrum straddles zero and spans an extra factor 1/h, and
+    // GMRES slows threefold (two holes, 128^2: 160 iterations). Each interface's rows are scaled
+    // by the reciprocal of its mean diagonal entry, sampled at a few markers (one homogeneous
+    // volume solve each, once per geometry): both blocks then sit on the positive side at the
+    // same scale, and the iterations return to what one hole needs (48)
+    int row_scale_probes = 4;
+
     // ghost cells psi must carry: a band node's closest-point iterates stay within closestPointReach()
     // of it, and the interpolant there reads levelset_degree / 2 + 1 cells beyond its own cell
     amrex::Real closestPointReach() const { return band_width + 1.0; }
@@ -76,6 +88,7 @@ struct SharpInterfaceConfig
         pp.query("gmres_max_iter", gmres_max_iter);
         pp.query("gmres_restart", gmres_restart);
         pp.query("gmres_verbose", gmres_verbose);
+        pp.query("row_scale_probes", row_scale_probes);
 
         AMREX_ALWAYS_ASSERT_WITH_MESSAGE(levelset_degree == 3 || levelset_degree == 5,
             "inputs: interface.levelset_degree must be 3 or 5");
@@ -87,6 +100,7 @@ struct SharpInterfaceConfig
             "inputs: interface.fit_points and interface.slope_fit_points are too few for a quadratic fit");
         AMREX_ALWAYS_ASSERT_WITH_MESSAGE(gmres_tol > 0.0 && gmres_max_iter > 0 && gmres_restart > 0,
             "inputs: interface.gmres_tol, gmres_max_iter and gmres_restart must be positive");
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(row_scale_probes >= 0, "inputs: interface.row_scale_probes must not be negative");
     }
 };
 

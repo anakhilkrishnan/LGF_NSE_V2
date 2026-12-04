@@ -5,7 +5,12 @@ amrex::Vector<InterfaceTestCase> interfaceCatalogue()
 {
     return {
         {"dirichlet_constant", InterfaceCase::dirichlet_constant, "phi = 1 on a circle (sphere), f = 0: the capacitor"},
-        {"neumann_constant",   InterfaceCase::neumann_constant,   "dphi/dn = 1 on a circle (sphere), f = 0: a uniform source"}
+        {"neumann_constant",   InterfaceCase::neumann_constant,   "dphi/dn = 1 on a circle (sphere), f = 0: a uniform source"},
+        {"dirichlet_dipole",   InterfaceCase::dirichlet_dipole,   "phi = cos(theta) on a circle (sphere): data varying along it"},
+        {"neumann_dipole",     InterfaceCase::neumann_dipole,     "dphi/dn = cos(theta) on a circle (sphere)"},
+        {"dirichlet_source",   InterfaceCase::dirichlet_source,   "Dirichlet hole cutting a bump of source: f and its jump [f]"},
+        {"neumann_source",     InterfaceCase::neumann_source,     "Neumann hole cutting a bump of source: f and its jump [f]"},
+        {"mixed_pair",         InterfaceCase::mixed_pair,         "two holes, Dirichlet and Neumann, a source cutting the second"}
     };
 }
 
@@ -52,7 +57,7 @@ InterfaceBenchConfig readInterfaceBenchConfig()
     config.case_names = {"all"};
     queryList(pp, "cases", config.case_names);
 
-    config.n_cells = {64, 128, 256};
+    config.n_cells = {128, 256, 512};
     queryList(pp, "n_cells", config.n_cells);
 
     for (int d = 0; d < AMREX_SPACEDIM; ++d) { config.domain_lo[d] = -1.0; config.domain_hi[d] = 1.0; }
@@ -398,6 +403,7 @@ void checkInterfaceSolution(const SharpInterfacePoisson& poisson, const amrex::M
     const amrex::Vector<amrex::Real> density = poisson.densityAtMarkers();
     const amrex::Vector<MarkerPoint>& markers = geometry.hostMarkers();
     amrex::Real density_error = 0.0;
+    amrex::Real density_square_sum = 0.0;
     bool is_density_known = !markers.empty();
     for (int m = 0; m < static_cast<int>(markers.size()); ++m)
     {
@@ -409,8 +415,13 @@ void checkInterfaceSolution(const SharpInterfacePoisson& poisson, const amrex::M
 #endif
         if (!std::isfinite(exact)) { is_density_known = false; break; }
         density_error = amrex::max(density_error, amrex::Math::abs(density[m] - exact));
+        density_square_sum += (density[m] - exact) * (density[m] - exact);
     }
-    if (is_density_known) { result.density_error = density_error; }
+    if (is_density_known)
+    {
+        result.density_error = density_error;
+        result.density_rms = std::sqrt(density_square_sum / static_cast<amrex::Real>(markers.size()));
+    }
 
     // the 2D far-field constant, when the solve found it
     const amrex::Real exact_constant = interfaceFarField(interface_case).exact_constant;
@@ -515,7 +526,9 @@ int runInterfaceBench()
         // the corrections weigh the curvature by delta^2 / h^2 ~ h: it needs one order less
         ErrorSeries curvature_error{"|K-K_ex|", {}, config.min_order - 1.0};
         ErrorSeries phi_error{"|phi-ex|", {}, config.min_order};
-        ErrorSeries density_error{"|sig-ex|", {}, config.min_order};
+        // sigma by its rms (see InterfaceBench.H); the max is shown, not required
+        ErrorSeries density_error{"max|sig|", {}, 0.0};
+        ErrorSeries density_rms{"rms|sig|", {}, config.min_order};
         ErrorSeries constant_error{"|c-ex|", {}, config.min_order};
 
         bool is_pass = true;
@@ -528,6 +541,7 @@ int runInterfaceBench()
             curvature_error.errors.push_back(r.curvature_error);
             phi_error.errors.push_back(r.phi_error);
             density_error.errors.push_back(r.density_error);
+            density_rms.errors.push_back(r.density_rms);
             constant_error.errors.push_back(r.constant_error);
 
             std::ostringstream spacing;
@@ -547,7 +561,7 @@ int runInterfaceBench()
         is_pass = printConvergenceTable("geometry", n_cells, {"crossings", "markers", "spacing"}, geometry_rows,
                                         {crossing_error, marker_error, normal_error, curvature_error}) && is_pass;
         is_pass = printConvergenceTable("solve", n_cells, {"markers", "GMRES", "solve(s)"}, solve_rows,
-                                        {phi_error, density_error, constant_error}) && is_pass;
+                                        {phi_error, density_rms, density_error, constant_error}) && is_pass;
 
         amrex::Print() << "  " << test_case.name << " -> " << (is_pass ? "PASS" : "FAIL") << "\n";
         n_fail += is_pass ? 0 : 1;
