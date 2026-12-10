@@ -9,7 +9,7 @@
 #include <cmath>
 
 // uncomment below for running colliding rings test
-// #define RING_DIAG_LOWER_HALF
+#define RING_DIAG_LOWER_HALF
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 amrex::Real archerHashUniform (unsigned int x) noexcept          // lowbias32 integer hash -> [0, 1)
@@ -294,6 +294,51 @@ amrex::Real collidingRingsWithWallImageVorticity (int comp, amrex::Real x, amrex
     return w;
 }
 
+// Head-on collision of two thin rings, Yu, Dorschner & Colonius (Yu 2021, Sec. 2.7, Eq. 2.69): R = 1,
+// delta/R = 0.2, Gamma = 1 (Re = Gamma/nu = 7500 comes from invRe), axis along z. Ring 0 sits at z = -half_gap and
+// travels in +z, ring 1 at z = +half_gap travels in -z. Each carries an independent centreline perturbation on modes
+// n = 1..32 (Shariff, Verzicco & Orlandi 1994): 3e-4 of the diameter 2R, i.e. 6e-4 R, 3x Archer's displacement, in
+// the same non-solenoidal-then-projected form; hence 3 archer_varsigma here (calibration in archerRingVorticity).
+// yuCollisionRing(k, half_gap) is the single source of the geometry.
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+GaussianRing yuCollisionRing (int k, amrex::Real half_gap) noexcept
+{
+    const amrex::Real side = (k == 0) ? amrex::Real(-1.0) : amrex::Real(1.0);   // ring 0 below the mid-plane
+
+    GaussianRing ring;                                          // R = 1, delta = 0.2, Gamma = 1
+    ring.center[2] = side * half_gap;
+    ring.dir[2]    = -side;                                     // both travel towards z = 0
+    ring.varsigma  = 3.0 * archer_varsigma;
+    ring.nmodes    = 32;
+    ring.seed      = 2021u + static_cast<unsigned int>(k);      // independent phases per ring
+    return ring;
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+amrex::Real yuCollisionPairVorticity (int comp, amrex::Real x, amrex::Real y, amrex::Real z, amrex::Real half_gap) noexcept
+{
+    return ringVorticity(comp, x, y, z, yuCollisionRing(0, half_gap))
+         + ringVorticity(comp, x, y, z, yuCollisionRing(1, half_gap));
+}
+
+// Yu's case: centre-to-centre distance R + delta = 1.2.
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+amrex::Real yuCollisionVorticity (int comp, amrex::Real x, amrex::Real y, amrex::Real z) noexcept
+{
+    constexpr amrex::Real half_gap = 0.6;
+    return yuCollisionPairVorticity(comp, x, y, z, half_gap);
+}
+
+// The same pair started 32 R apart, to time the Poisson solvers on a sparse layout. With delta/dx = 16,
+// max_grid_size = 16, n_buffer_box = 2 and support_threshold = 1e-4, the snug domain fills about 10% of its
+// bounding box. The rings close at about 0.5 Gamma/R, so they stay two isolated rings for the first ~10^4 steps.
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+amrex::Real yuCollisionFarVorticity (int comp, amrex::Real x, amrex::Real y, amrex::Real z) noexcept
+{
+    constexpr amrex::Real half_gap = 16.0;
+    return yuCollisionPairVorticity(comp, x, y, z, half_gap);
+}
+
 // Three identical Gaussian-core rings centred on the vertices of an equilateral triangle.
 // The triangle lies in the plane z = z0 with its centroid on the z axis and one vertex on +y, so the
 // configuration is symmetric under 120-degree rotations about z. With tilt = 0 all three rings lie in
@@ -378,7 +423,9 @@ amrex::Real initialVorticity (int comp, amrex::Real x, amrex::Real y, amrex::Rea
     // return collidingRingsVorticity(comp, x, y, z);
     // return collidingRingsWithWallImageVorticity(comp, x, y, z);
     // return decayingVortexVorticity(comp, x, y, z);
-    return threeRingTriangleVorticity(comp, x, y, z);
+    // return threeRingTriangleVorticity(comp, x, y, z);
+    // return yuCollisionVorticity(comp, x, y, z);
+    return yuCollisionFarVorticity(comp, x, y, z);
 }
 
 #endif
