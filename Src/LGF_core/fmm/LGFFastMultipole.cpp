@@ -5,12 +5,10 @@ LGFFastMultipole::LGFFastMultipole(const amrex::Geometry& geom_in, const amrex::
     : geom(geom_in), xsoln_ba_ref(xsoln_ba_in), n_lookup(n_look_in), n_ghost_max(n_ghost_max_in),
       n_block(n_block_in), n_interp(n_interp_in), is_tree_built(false), is_plan_built(false)
 {
-    // targets convolved per launch: enough work to fill a device, few enough
-    // on the host for one slab of the spectra involved to stay in cache
 #ifdef AMREX_USE_GPU
-    n_batch = 64;
+    n_thread = 1;
 #else
-    n_batch = 8;
+    n_thread = amrex::OpenMP::get_max_threads();
 #endif
 
     AMREX_ALWAYS_ASSERT(n_ghost_max >= 0 && n_interp >= 2);
@@ -34,10 +32,28 @@ LGFFastMultipole::LGFFastMultipole(const amrex::Geometry& geom_in, const amrex::
     n_pad  = pad_box.numPts();
     n_spec = spec_box.numPts();
 
-    // the plan is tied to these two arrays, so every transform goes through them
-    pad_work.resize(n_pad);
-    spec_work.resize(n_spec);
-    fft = std::make_unique<amrex::FFT::LocalR2C<amrex::Real>>(pad_box.length(), pad_work.data(), spec_work.data());
+    // targets convolved per pass. A device needs enough work to fill it. On
+    // the host every spectral line a batch touches is read from memory once
+    // per batch, which favours large batches, but the batch's summed spectra
+    // are written and read back once more: 16, and at most about 64 MB
+#ifdef AMREX_USE_GPU
+    n_batch = 64;
+#else
+    const amrex::Long batch_bytes = amrex::Long(64) << 20;
+    const amrex::Long n_fit = batch_bytes / (n_spec * amrex::Long(sizeof(fmm_detail::Complex)));
+    n_batch = static_cast<int>(amrex::max(amrex::Long(4), amrex::min(amrex::Long(16), n_fit)));
+#endif
+
+    // each plan is tied to its two arrays, so every transform goes through
+    // them; plans are made here, serially, since FFTW's planner is not
+    // thread safe, and the outer vector is never resized afterwards
+    fft_work.resize(n_thread);
+    for (fmm_detail::FftWork& work : fft_work)
+    {
+        work.pad.resize(n_pad);
+        work.spec.resize(n_spec);
+        work.fft = std::make_unique<amrex::FFT::LocalR2C<amrex::Real>>(pad_box.length(), work.pad.data(), work.spec.data());
+    }
 
     buildInterpTables();
 
@@ -501,16 +517,19 @@ void LGFFastMultipole::buildKernel(int lev, int ker_id)
     const int nnd = n_node;
     const int nlk = n_lookup;
 
-    auto const& pad = amrex::makeArray4(pad_work.data(), pad_box, 1);
+    // called while the interaction lists are built, outside any threaded loop
+    fmm_detail::FftWork& fw = fft_work[0];
+
+    auto const& pad = amrex::makeArray4(fw.pad.data(), pad_box, 1);
     amrex::ParallelFor(pad_box,
         [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
         {
             pad(i, j, k) = fmmKernelValue(i, j, k, nft, nnd, nlk, stride, off);
         });
 
-    fft->forward(pad_work.data(), spec_work.data());
+    fw.fft->forward(fw.pad.data(), fw.spec.data());
 
-    fmm_detail::Complex const* work = spec_work.data();
+    fmm_detail::Complex const* work = fw.spec.data();
     fmm_detail::Complex* store = ker_spec[lev].data() + slot * n_spec;
     amrex::ParallelFor(n_spec,
         [=] AMREX_GPU_DEVICE (amrex::Long m) noexcept
@@ -702,26 +721,56 @@ void LGFFastMultipole::interpolateLevel(int lev, std::integer_sequence<int, dim.
 }
 
 void LGFFastMultipole::transformSource(amrex::Array4<amrex::Real const> const& src, const amrex::IntVect& lo,
-                                       int n_src, int slot)
+                                       int n_src, int slot, fmm_detail::FftWork& work)
 {
     // plain data for passing into GPU lambda
     const amrex::Dim3 lo3 = lo.dim3();
 
-    auto const& pad = amrex::makeArray4(pad_work.data(), pad_box, 1);
+    // on the host this may run on any thread: ParallelFor over a box is a
+    // plain loop there, and the plan and its arrays are the thread's own
+    auto const& pad = amrex::makeArray4(work.pad.data(), pad_box, 1);
     amrex::ParallelFor(pad_box,
         [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
         {
             pad(i, j, k) = fmmPadSource(i, j, k, src, lo3, n_src);
         });
 
-    fft->forward(pad_work.data(), spec_work.data());
+    work.fft->forward(work.pad.data(), work.spec.data());
 
-    fmm_detail::Complex const* work = spec_work.data();
+    fmm_detail::Complex const* spec = work.spec.data();
     fmm_detail::Complex* store = spec_src.data() + slot * n_spec;
     amrex::ParallelFor(n_spec,
         [=] AMREX_GPU_DEVICE (amrex::Long m) noexcept
         {
-            store[m] = work[m];
+            store[m] = spec[m];
+        });
+}
+
+void LGFFastMultipole::addTargetField(int lev, int i_tar, fmm_detail::Complex const* sum, amrex::Real scale,
+                                      fmm_detail::FftWork& work)
+{
+    fmm_detail::Level& level = levels[lev];
+
+    // through the plan's own spectrum array, which the inverse transform overwrites
+    fmm_detail::Complex* spec = work.spec.data();
+    amrex::ParallelFor(n_spec,
+        [=] AMREX_GPU_DEVICE (amrex::Long m) noexcept
+        {
+            spec[m] = sum[m];
+        });
+
+    work.fft->backward(work.spec.data(), work.pad.data());
+
+    // the first n_data nodes per direction; on level 0 that drops the overlap node
+    const amrex::Box tar_box = level.node_ba[i_tar];
+    const amrex::Dim3 lo = tar_box.smallEnd().dim3();
+    auto const& tar = level.tar.array(i_tar);
+    auto const& pad = amrex::makeArray4<amrex::Real const>(work.pad.data(), pad_box, 1);
+
+    amrex::ParallelFor(tar_box,
+        [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+        {
+            tar(i, j, k) += scale * pad(i - lo.x, j - lo.y, k - lo.z);
         });
 }
 
@@ -753,12 +802,15 @@ void LGFFastMultipole::interactLevel(int lev)
     level.slot_live.resize(level.n_slot);
     amrex::Gpu::copy(amrex::Gpu::hostToDevice, h_live.begin(), h_live.end(), level.slot_live.begin());
 
+    // own sources first, then the pulled ones; listed up front so that the
+    // transforms can be shared out among the threads
+    amrex::Vector<fmm_detail::SourceJob> jobs;
     for (amrex::MFIter mfi(level.src); mfi.isValid(); ++mfi)
     {
         const int slot = level.slot_idx[mfi.index()];
         if (slot < 0 || !h_live[slot]) { continue; }
 
-        transformSource(level.src.const_array(mfi), lowEnd(level.node_ba, mfi.index()), level.n_data, slot);
+        jobs.push_back({level.src.const_array(mfi), lowEnd(level.node_ba, mfi.index()), slot});
     }
 
     if (level.halo.isDefined())
@@ -768,13 +820,23 @@ void LGFFastMultipole::interactLevel(int lev)
             const int slot = level.n_slot_own + mfi.LocalIndex();
             if (!h_live[slot]) { continue; }
 
-            transformSource(level.halo.const_array(mfi), lowEnd(level.halo.boxArray(), mfi.index()), level.n_data, slot);
+            jobs.push_back({level.halo.const_array(mfi), lowEnd(level.halo.boxArray(), mfi.index()), slot});
         }
+    }
+
+    // every job writes its own slot of spec_src, through its thread's plan
+    const int n_job = static_cast<int>(jobs.size());
+#if defined(AMREX_USE_OMP) && !defined(AMREX_USE_GPU)
+#pragma omp parallel for num_threads(n_thread) schedule(dynamic)
+#endif
+    for (int m = 0; m < n_job; ++m)
+    {
+        transformSource(jobs[m].src, jobs[m].lo, level.n_data, jobs[m].slot, fft_work[amrex::OpenMP::get_thread_num()]);
     }
 
     // plain data for passing into GPU lambda
     const amrex::Real h2 = geom.CellSize(0) * geom.CellSize(0); // IMPORTANT: Assumes dx[0] = dx[1] = dx[2]
-    const amrex::Real scale = h2 * fft->scalingFactor();
+    const amrex::Real scale = h2 * fft_work[0].fft->scalingFactor();
     const amrex::Long nsp = n_spec;
     const int nft = n_fft;
     const int nhf = n_half;
@@ -784,9 +846,6 @@ void LGFFastMultipole::interactLevel(int lev)
     int const* pair_slot = level.pair_slot.data();
     int const* pair_code = level.pair_code.data();
     int const* slot_live = level.slot_live.data();
-
-    fmm_detail::Complex* work = spec_work.data();
-    auto const& pad = amrex::makeArray4<amrex::Real const>(pad_work.data(), pad_box, 1);
 
     // local targets with at least one source in reach
     amrex::Vector<int> tar_idx;
@@ -800,17 +859,19 @@ void LGFFastMultipole::interactLevel(int lev)
     }
 
     const int n_tar  = static_cast<int>(tar_idx.size());
-    const int n_slab = spec_box.length(AMREX_SPACEDIM - 1);
     amrex::Vector<fmm_detail::SumTag> tags;
+#ifndef AMREX_USE_GPU
+    amrex::Vector<char> slot_seen(level.n_slot, 0);   // sources a batch reads, to size its line blocks
+#endif
 
     for (int b_beg = 0; b_beg < n_tar; b_beg += n_batch)
     {
         const int n_b = amrex::min(n_batch, n_tar - b_beg);
 
-        // all convolutions onto the targets of the batch, summed in Fourier
-        // space in one fused launch. Tags are ordered slab by slab: neighbouring
-        // targets share most of their sources, so on the host one slab of every
-        // spectrum the batch touches stays in cache while it is being used
+        // all convolutions onto the targets of the batch, summed in Fourier space
+#ifdef AMREX_USE_GPU
+        // in one fused launch, slab by slab
+        const int n_slab = spec_box.length(AMREX_SPACEDIM - 1);
         tags.clear();
         for (int s = 0; s < n_slab; ++s)
         {
@@ -832,29 +893,66 @@ void LGFFastMultipole::interactLevel(int lev)
                 amrex::ignore_unused(i);
                 fmmSumLine(j, k, t, src_spec, ker, pair_slot, pair_code, slot_live, nsp, nft, nhf);
             });
-
-        // back to real space one target at a time, through the plan arrays
+#else
+        // a few x-lines at a time across the whole batch: one block of lines
+        // of every source and kernel spectrum the batch needs is read from
+        // memory, then reused from cache by every target that pairs with it.
+        // Pair by pair, two full spectra would be streamed for every pair
+        tags.clear();
         for (int b = 0; b < n_b; ++b)
         {
-            fmm_detail::Complex const* sum = spec_sum.data() + b * n_spec;
-            amrex::ParallelFor(n_spec,
-                [=] AMREX_GPU_DEVICE (amrex::Long m) noexcept
+            tags.push_back({amrex::makeArray4(spec_sum.data() + b * n_spec, spec_box, 1), spec_box,
+                            level.pair_ptr[tar_loc[b_beg + b]], level.pair_ptr[tar_loc[b_beg + b] + 1]});
+        }
+
+        // spectra in play: the batch's live sources, its own sums, and the
+        // kernels, each of which a reflection may read at up to 4 places
+        std::fill(slot_seen.begin(), slot_seen.end(), 0);
+        int n_play = n_b + 4 * n_ker[lev];
+        for (int p = tags.front().p_beg; p < tags.back().p_end; ++p)
+        {
+            const int s = pair_slot[p];
+            if (slot_live[s] && !slot_seen[s]) { slot_seen[s] = 1; ++n_play; }
+        }
+
+        // as many lines per block as keep one block of each in about 512 kB:
+        // a single line when many spectra are in play, longer contiguous runs
+        // when few are
+        const amrex::Long line_bytes = amrex::Long(n_half) * amrex::Long(sizeof(fmm_detail::Complex));
+        const int n_line = static_cast<int>(n_spec / n_half);   // n_fft^(d-1) lines along x
+        const int n_blk_line = static_cast<int>(amrex::max(amrex::Long(1),
+                                   amrex::min(amrex::Long(nft), (amrex::Long(512) << 10) / (n_play * line_bytes))));
+        const int n_blk = (n_line + n_blk_line - 1) / n_blk_line;
+
+        fmm_detail::SumTag const* batch = tags.data();
+
+#ifdef AMREX_USE_OMP
+#pragma omp parallel for num_threads(n_thread) schedule(static)
+#endif
+        for (int blk = 0; blk < n_blk; ++blk)
+        {
+            const int l_beg = blk * n_blk_line;
+            const int l_end = amrex::min(n_line, l_beg + n_blk_line);
+            for (int b = 0; b < n_b; ++b)
+            {
+                for (int line = l_beg; line < l_end; ++line)
                 {
-                    work[m] = sum[m];
-                });
+                    fmmSumLine(line % nft, line / nft, batch[b], src_spec, ker,
+                               pair_slot, pair_code, slot_live, nsp, nft, nhf);
+                }
+            }
+        }
+#endif
 
-            fft->backward(spec_work.data(), pad_work.data());
-
-            // the first n_data nodes per direction; on level 0 that drops the overlap node
-            const amrex::Box tar_box = level.node_ba[tar_idx[b_beg + b]];
-            const amrex::Dim3 lo = tar_box.smallEnd().dim3();
-            auto const& tar = level.tar.array(tar_idx[b_beg + b]);
-
-            amrex::ParallelFor(tar_box,
-                [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
-                {
-                    tar(i, j, k) += scale * pad(i - lo.x, j - lo.y, k - lo.z);
-                });
+        // back to real space, one target per thread, each through its thread's
+        // plan; every target writes only its own tar
+#if defined(AMREX_USE_OMP) && !defined(AMREX_USE_GPU)
+#pragma omp parallel for num_threads(n_thread) schedule(dynamic)
+#endif
+        for (int b = 0; b < n_b; ++b)
+        {
+            addTargetField(lev, tar_idx[b_beg + b], spec_sum.data() + b * n_spec, scale,
+                           fft_work[amrex::OpenMP::get_thread_num()]);
         }
     }
 }

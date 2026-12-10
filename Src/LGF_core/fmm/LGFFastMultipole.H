@@ -8,6 +8,7 @@
 #include <AMReX_GpuContainers.H>
 #include <AMReX_TagParallelFor.H>
 #include <AMReX_FFT.H>
+#include <AMReX_OpenMP.H>
 
 #include <algorithm>
 #include <cmath>
@@ -118,13 +119,32 @@
  *   Anything the level-0 window reaches (the children of the parent's
  *   neighbours) is exact to round-off.
  *
+ * ON THE HOST
+ *
+ *   The sums of a batch of targets run a few spectral lines at a time across
+ *   the whole batch: one block of lines of every source and kernel the batch
+ *   needs is touched, then the next, so each line comes from memory once per
+ *   batch and is reused from cache by every pair that needs it. The block is
+ *   sized so that one block of every spectrum in play fits in about 512 kB.
+ *   Pair by pair, the sums would stream two full spectra per pair and be
+ *   bound by memory bandwidth.
+ *
+ *   With OpenMP, the lines of a batch, the forward transforms and the
+ *   inverse transforms are shared out among the threads, each transform
+ *   through the thread's own plan (FFTW plans may run concurrently but are
+ *   tied to their arrays). The transfer passes are threaded by AMReX's tag
+ *   ParallelFor. Threads let a node run fewer, larger ranks, and a rank
+ *   pulls and transforms each remote source once for all of its threads.
+ *
  * MEMORY
  *
  *   Per level-0 block: src n_block^d, tar and aux (n_block + 2)^d reals;
  *   the upper levels add about 1/(2^d - 1) of that. Per source interval in
  *   reach of a rank, while its level is being convolved: one spectrum,
  *   (n_fft/2 + 1) * n_fft^(d-1) complex (0.39 MB for n_block = 16 in 3D).
- *   Kernel spectra: at most 4^d of the same size per level.
+ *   Kernel spectra: at most 4^d of the same size per level. One batch of
+ *   summed spectra (on the host, at most 16 and about 64 MB), and one
+ *   padded block plus one spectrum per thread.
  */
 
 namespace fmm_detail
@@ -166,6 +186,23 @@ namespace fmm_detail
         amrex::MultiFab  src;
         amrex::MultiFab  tar;
     };
+
+    // an FFT of one padded block and the two arrays its plan is tied to;
+    // one per host thread, so that transforms can run side by side
+    struct FftWork
+    {
+        amrex::Gpu::DeviceVector<amrex::Real> pad;
+        amrex::Gpu::DeviceVector<Complex>     spec;
+        std::unique_ptr<amrex::FFT::LocalR2C<amrex::Real>> fft;
+    };
+
+    // one interval to be transformed into a spectrum slot
+    struct SourceJob
+    {
+        amrex::Array4<amrex::Real const> src;
+        amrex::IntVect                   lo;
+        int                              slot;
+    };
 }
 
 // the FMM's index bookkeeping (2 bits of block offset and 1 reflection bit
@@ -189,7 +226,8 @@ private:
     int n_node;       // nodes per interval and direction: n_block + 1
     int n_fft;        // padded convolution length, >= 2*n_node - 1
     int n_half;       // n_fft/2 + 1: half-stored spectral length along x
-    int n_batch;      // target intervals convolved per launch
+    int n_batch;      // target intervals convolved per pass
+    int n_thread;     // host threads that run transforms side by side; 1 on a device
     amrex::Long n_pad;   // points of one padded real block
     amrex::Long n_spec;  // points of one spectrum
     amrex::Box pad_box;
@@ -206,10 +244,8 @@ private:
     amrex::Gpu::DeviceVector<amrex::Real> interp_val;   // n_interp weights per row
     amrex::Gpu::DeviceVector<int>         interp_beg;   // first parent node of each row
 
-    // FFT of one padded block; pad_work and spec_work are the fixed plan arrays
-    std::unique_ptr<amrex::FFT::LocalR2C<amrex::Real>> fft;
-    amrex::Gpu::DeviceVector<amrex::Real>         pad_work;
-    amrex::Gpu::DeviceVector<fmm_detail::Complex> spec_work;
+    // FFTs of one padded block, one per thread; [0] serves the serial paths
+    amrex::Vector<fmm_detail::FftWork> fft_work;
     amrex::Gpu::DeviceVector<fmm_detail::Complex> spec_src;   // source spectra of the level in progress
     amrex::Gpu::DeviceVector<fmm_detail::Complex> spec_sum;   // summed spectra of one batch of targets
 
@@ -266,9 +302,12 @@ public:
     // one direction of the downward pass, level lev+1 -> lev
     template <int dim>
     void interpolatePass(int lev);
-    // FFT of one interval's nodes into spectrum slot 'slot' of spec_src
+    // FFT of one interval's nodes into spectrum slot 'slot' of spec_src, through 'work'
     void transformSource(amrex::Array4<amrex::Real const> const& src, const amrex::IntVect& lo,
-                         int n_src, int slot);
+                         int n_src, int slot, fmm_detail::FftWork& work);
+    // inverse FFT of one target's summed spectrum, through 'work', added to its tar
+    void addTargetField(int lev, int i_tar, fmm_detail::Complex const* sum, amrex::Real scale,
+                        fmm_detail::FftWork& work);
     // near-neighbour and interaction-list convolutions of one level, added to tar
     void interactLevel(int lev);
 

@@ -251,7 +251,9 @@ void fmmInterpLine(int i, int j, int k, fmm_detail::LineTag const& t,
 
 // Reg along direction 'dim', the adjoint of fmmInterpLine:
 // out(beg(q) + s) += w(q,s) in(q). With is_accumulate the result is added
-// to dst atomically, since the children of one parent all write to it
+// to dst atomically, since the children of one parent all write to it.
+// HostDevice::Atomic: Gpu::Atomic::AddNoRet is a plain += on the host,
+// where AMReX's tag ParallelFor runs the children on OpenMP threads
 template <int dim>
 AMREX_GPU_DEVICE AMREX_FORCE_INLINE
 void fmmRegLine(int i, int j, int k, fmm_detail::LineTag const& t,
@@ -290,7 +292,7 @@ void fmmRegLine(int i, int j, int k, fmm_detail::LineTag const& t,
     {
         if (is_accumulate)
         {
-            amrex::Gpu::Atomic::AddNoRet(&t.dst(iv_dst), line_out[p]);
+            amrex::HostDevice::Atomic::Add(&t.dst(iv_dst), line_out[p]);
         }
         else
         {
