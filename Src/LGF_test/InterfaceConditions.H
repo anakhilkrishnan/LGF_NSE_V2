@@ -13,7 +13,8 @@
 
 // ---------------------------------------------------------------------------
 // Interface problems for the sharp-interface bench (simulate_interface = yes). Each case is an
-// exterior problem around one or more spherical (circular) holes,
+// exterior problem around one or more holes: spheres (circles), or spheres whose surface is
+// perturbed by a spherical harmonic,
 //
 //     lap phi = f outside the holes,   phi = g (Dirichlet) or dphi/dn = h (Neumann) on each,
 //
@@ -33,9 +34,22 @@
 //   id      : the interface (component of psi), 0 ... interfaceCount() - 1
 // SIGN CONVENTION, as in SharpInterfaceTypes.H: psi > 0 in the hole, n points out of it.
 //
+// Since the charges and dipoles sit inside the holes, phi is exact for any hole shape: only g and
+// h depend on the shape (h through the normal of the level set).
+//
+// PERTURBED HOLES. The surface is r = R (1 + eps Y(n)), n = (x - c) / r turned by the hole's
+// angles, Y a spherical harmonic of degree l = mode with amplitude 1: smooth, star shaped, bumped
+// l times around. psi = F / N with F = R (1 + eps Y(n)) - r, and N the length of grad F, except
+// that its 1/r is softened to 1/sqrt(r^2 + R^2/4): |grad psi| is 1 to within a few percent on the
+// surface (close to a signed distance where the solve reads psi), and psi stays near R deep
+// inside instead of falling to zero where grad Y / r blows up. Y = H_l(n) with H_l a harmonic
+// polynomial: 2D Re((x + i y)^k), k = mode; 3D mode 2 (3 z^2 - r^2) / 2, mode 3
+// 3 sqrt(3) x y z, mode 4 (5/2)(x^4 + y^4 + z^4 - 3 r^4 / 5).
+//
 // sigma is the single-layer density the solve finds, [dphi/dn] with phi continued into the hole
-// as the harmonic function with the same trace: exact for one hole with constant or cos(theta)
-// data, NaN for the rest.
+// as the harmonic function with the same trace: exact for one spherical hole with constant or
+// cos(theta) data, NaN for the rest. dphi/dn on the exterior side is exact everywhere
+// (interfaceExactNormalDerivative()).
 //
 // FAR FIELD IN 2D: phi = Q ln(r) / (2 pi) + c + O(1/r). With a Dirichlet interface the solve is
 // told Q and finds c; with Neumann interfaces only, Q follows from the data and the solve is told
@@ -48,9 +62,9 @@
 namespace lgf_interface
 {
     static constexpr amrex::Real PI = 3.14159265358979323846;
-    static constexpr int MAX_HOLES = 2;
-    static constexpr int MAX_CHARGES = 2;
-    static constexpr int MAX_DIPOLES = 1;
+    static constexpr int MAX_HOLES = 4;
+    static constexpr int MAX_CHARGES = 4;
+    static constexpr int MAX_DIPOLES = 4;
     static constexpr int MAX_BUMPS = 1;
 
     // the default hole: off the lattice in every direction
@@ -66,7 +80,8 @@ enum class InterfaceCase : int
     neumann_dipole,
     dirichlet_source,
     neumann_source,
-    mixed_pair
+    mixed_pair,
+    perturbed_cluster
 };
 
 // one case, as numbers: the holes and their conditions, the pieces of phi, and sigma where it
@@ -77,6 +92,10 @@ struct InterfaceProblem
     amrex::Real hole_radius[lgf_interface::MAX_HOLES] = {};
     amrex::Real hole_center[lgf_interface::MAX_HOLES][3] = {};
     BoundaryType hole_type[lgf_interface::MAX_HOLES] = {};
+    int hole_mode[lgf_interface::MAX_HOLES] = {};            // 0: a sphere; else the perturbation's degree l
+    amrex::Real hole_amplitude[lgf_interface::MAX_HOLES] = {}; // eps
+    amrex::Real hole_turn[lgf_interface::MAX_HOLES] = {};      // the perturbation turned about z ...
+    amrex::Real hole_tilt[lgf_interface::MAX_HOLES] = {};      // ... then about x (3D only)
 
     amrex::Real constant = 0.0;
     int n_charge = 0;
@@ -106,6 +125,17 @@ void setHole (InterfaceProblem& problem, int id, amrex::Real radius, amrex::Real
     problem.hole_center[id][1] = cy;
     problem.hole_center[id][2] = cz;
     problem.hole_type[id] = type;
+}
+
+// the surface of hole id bumped by the harmonic of degree mode, amplitude eps (see the top)
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+void setPerturbation (InterfaceProblem& problem, int id, int mode, amrex::Real eps, amrex::Real turn,
+                      amrex::Real tilt) noexcept
+{
+    problem.hole_mode[id] = mode;
+    problem.hole_amplitude[id] = eps;
+    problem.hole_turn[id] = turn;
+    problem.hole_tilt[id] = tilt;
 }
 
 // a piece of phi (charge, dipole or bump) at the centre of hole id, offset by (dx, dy, dz)
@@ -209,6 +239,38 @@ InterfaceProblem interfaceProblem (InterfaceCase interface_case) noexcept
             problem.bump_amplitude[0] = -3.0;
             problem.bump_radius[0] = 0.3;
             placeAtHole(problem, 1, 0.0, 0.33, 0.03, problem.bump_at[0]);
+            break;
+
+        // three (3D: four) perturbed spheres, all Dirichlet, with data read off a charge near the
+        // centre of each and a dipole at it: g varies along every surface, f = 0. Bodies are at
+        // least 0.18 apart and 0.2 from the domain edge (6 cells on 64^3)
+        case InterfaceCase::perturbed_cluster:
+            problem.n_hole = is_2d ? 3 : 4;
+            setHole(problem, 0, 0.25, -0.45, -0.35, -0.2, BoundaryType::dirichlet);
+            setPerturbation(problem, 0, is_2d ? 3 : 2, 0.12, 0.3, 0.4);
+            setHole(problem, 1, 0.22, 0.42, -0.32, 0.15, BoundaryType::dirichlet);
+            setPerturbation(problem, 1, is_2d ? 5 : 3, 0.10, 1.1, -0.7);
+            setHole(problem, 2, 0.24, 0.0, 0.42, 0.0, BoundaryType::dirichlet);
+            setPerturbation(problem, 2, 4, 0.08, -0.5, 0.9);
+            setHole(problem, 3, 0.18, 0.0, 0.02, 0.6, BoundaryType::dirichlet);   // 3D only
+            setPerturbation(problem, 3, 3, 0.10, 0.8, 0.2);
+
+            problem.n_charge = problem.n_hole;
+            problem.charge[0] = 0.6;
+            problem.charge[1] = -0.4;
+            problem.charge[2] = 0.5;
+            problem.charge[3] = 0.3;
+            placeAtHole(problem, 0, 0.06, -0.04, 0.03, problem.charge_at[0]);
+            placeAtHole(problem, 1, -0.05, 0.03, -0.02, problem.charge_at[1]);
+            placeAtHole(problem, 2, 0.02, 0.06, 0.0, problem.charge_at[2]);
+            placeAtHole(problem, 3, 0.0, 0.03, -0.03, problem.charge_at[3]);
+
+            problem.n_dipole = problem.n_hole;
+            problem.dipole[0][0] = 0.15;  problem.dipole[0][1] = 0.1;   problem.dipole[0][2] = -0.05;
+            problem.dipole[1][0] = -0.1;  problem.dipole[1][1] = 0.2;   problem.dipole[1][2] = 0.1;
+            problem.dipole[2][0] = 0.0;   problem.dipole[2][1] = -0.15; problem.dipole[2][2] = 0.12;
+            problem.dipole[3][0] = 0.1;   problem.dipole[3][1] = 0.0;   problem.dipole[3][2] = 0.1;
+            for (int b = 0; b < problem.n_hole; ++b) { placeAtHole(problem, b, 0.0, 0.0, 0.0, problem.dipole_at[b]); }
             break;
     }
     return problem;
@@ -344,6 +406,124 @@ amrex::Real holeOffset (const InterfaceProblem& problem, int id, const amrex::Re
     return r;
 }
 
+// v turned into the frame of hole id's perturbation (about z by turn, then about x by tilt), or
+// back out of it when is_inverse
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+void rotateToHoleFrame (const InterfaceProblem& problem, int id, const amrex::Real v[3], amrex::Real out[3],
+                        bool is_inverse) noexcept
+{
+    const amrex::Real s = is_inverse ? -1.0 : 1.0;
+    const amrex::Real ct = std::cos(problem.hole_turn[id]), st = s * std::sin(problem.hole_turn[id]);
+#if (AMREX_SPACEDIM == 3)
+    const amrex::Real ca = std::cos(problem.hole_tilt[id]), sa = s * std::sin(problem.hole_tilt[id]);
+#else
+    const amrex::Real ca = 1.0, sa = 0.0;
+#endif
+    auto turn = [&] (const amrex::Real a[3], amrex::Real b[3])
+    {
+        b[0] = ct * a[0] + st * a[1];
+        b[1] = -st * a[0] + ct * a[1];
+        b[2] = a[2];
+    };
+    auto tilt = [&] (const amrex::Real a[3], amrex::Real b[3])
+    {
+        b[0] = a[0];
+        b[1] = ca * a[1] + sa * a[2];
+        b[2] = -sa * a[1] + ca * a[2];
+    };
+    amrex::Real w[3];
+    if (is_inverse) { tilt(v, w); turn(w, out); }
+    else            { turn(v, w); tilt(w, out); }
+}
+
+// the harmonic polynomial H_mode at v (in the hole's frame) and its gradient (see the top)
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+amrex::Real harmonicPolynomial (int mode, const amrex::Real v[3], amrex::Real grad[3]) noexcept
+{
+    grad[0] = grad[1] = grad[2] = 0.0;
+#if (AMREX_SPACEDIM == 2)
+    // Re((x + i y)^k): grad = (Re(k z^(k-1)), -Im(k z^(k-1)))
+    amrex::Real zr = 1.0, zi = 0.0;     // z^(k-1)
+    for (int m = 1; m < mode; ++m)
+    {
+        const amrex::Real tr = zr * v[0] - zi * v[1];
+        zi = zr * v[1] + zi * v[0];
+        zr = tr;
+    }
+    grad[0] = mode * zr;
+    grad[1] = -mode * zi;
+    return zr * v[0] - zi * v[1];
+#else
+    const amrex::Real x = v[0], y = v[1], z = v[2];
+    const amrex::Real r2 = x * x + y * y + z * z;
+    switch (mode)
+    {
+        case 2:
+            grad[0] = -x; grad[1] = -y; grad[2] = 2.0 * z;
+            return 0.5 * (3.0 * z * z - r2);
+        case 3:
+        {
+            constexpr amrex::Real scale = 5.196152422706632;   // 3 sqrt(3): amplitude 1 on the unit sphere
+            grad[0] = scale * y * z; grad[1] = scale * x * z; grad[2] = scale * x * y;
+            return scale * x * y * z;
+        }
+        case 4:
+            grad[0] = 10.0 * x * x * x - 6.0 * r2 * x;
+            grad[1] = 10.0 * y * y * y - 6.0 * r2 * y;
+            grad[2] = 10.0 * z * z * z - 6.0 * r2 * z;
+            return 2.5 * (x * x * x * x + y * y * y * y + z * z * z * z - 0.6 * r2 * r2);
+        default:
+            return 0.0;
+    }
+#endif
+}
+
+// psi of hole id at x (> 0 inside, |grad psi| ~ 1 near the surface), and n = -grad F / |grad F|,
+// the unit normal out of the hole through x (see the top)
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+amrex::Real holeLevelSet (const InterfaceProblem& problem, int id, const amrex::Real x[3], amrex::Real n[3]) noexcept
+{
+    const amrex::Real radius = problem.hole_radius[id];
+    amrex::Real v[3];
+    for (int d = 0; d < 3; ++d) { v[d] = (d < AMREX_SPACEDIM) ? x[d] - problem.hole_center[id][d] : 0.0; }
+    const amrex::Real r = offsetLength(v);
+    if (!(r > 1.0e-14 * radius))
+    {
+        n[0] = 1.0; n[1] = 0.0; n[2] = 0.0;
+        return radius;
+    }
+
+    amrex::Real direction[3], grad_f[3];
+    for (int d = 0; d < 3; ++d) { direction[d] = v[d] / r; grad_f[d] = -direction[d]; }
+    amrex::Real f = radius - r;
+    amrex::Real scale = 1.0;
+    if (problem.hole_mode[id] != 0)
+    {
+        // Y(n) and grad (Y(v / r)) = P grad H_l(n) / r, P = I - n n^T
+        amrex::Real dir_hole[3], grad_hole[3], grad_h[3];
+        rotateToHoleFrame(problem, id, direction, dir_hole, false);
+        const amrex::Real y_harmonic = harmonicPolynomial(problem.hole_mode[id], dir_hole, grad_hole);
+        rotateToHoleFrame(problem, id, grad_hole, grad_h, true);
+
+        amrex::Real along = 0.0;
+        for (int d = 0; d < AMREX_SPACEDIM; ++d) { along += grad_h[d] * direction[d]; }
+        amrex::Real tangential2 = 0.0;
+        const amrex::Real eps_r = problem.hole_amplitude[id] * radius;
+        for (int d = 0; d < AMREX_SPACEDIM; ++d)
+        {
+            const amrex::Real tangential = grad_h[d] - along * direction[d];
+            grad_f[d] += eps_r * tangential / r;
+            tangential2 += tangential * tangential;
+        }
+        f += eps_r * y_harmonic;
+        scale = std::sqrt(1.0 + eps_r * eps_r * tangential2 / (r * r + 0.25 * radius * radius));
+    }
+
+    const amrex::Real norm = offsetLength(grad_f);
+    for (int d = 0; d < 3; ++d) { n[d] = -grad_f[d] / norm; }
+    return f / scale;
+}
+
 // ---------------------------------------------------------------------------
 // The bench's interface
 // ---------------------------------------------------------------------------
@@ -358,14 +538,14 @@ inline BoundaryType interfaceBoundaryType (InterfaceCase interface_case, int id)
     return interfaceProblem(interface_case).hole_type[id];
 }
 
-// signed distance to hole id, > 0 inside
+// psi of hole id, > 0 inside: the signed distance for a sphere, close to it near a perturbed one
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 amrex::Real interfaceSDF (InterfaceCase interface_case, int id, amrex::Real x, amrex::Real y, amrex::Real z) noexcept
 {
     const InterfaceProblem problem = interfaceProblem(interface_case);
     const amrex::Real p[3] = {x, y, z};
     amrex::Real n[3];
-    return problem.hole_radius[id] - holeOffset(problem, id, p, n);
+    return holeLevelSet(problem, id, p, n);
 }
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
@@ -376,18 +556,27 @@ amrex::Real interfaceExactSolution (InterfaceCase interface_case, amrex::Real x,
     return problemSolution(interfaceProblem(interface_case), p, grad);
 }
 
-// g on a Dirichlet interface, h = dphi/dn on a Neumann one
+// dphi/dn of the exact solution at x, n the normal out of hole id from its level set
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
-amrex::Real interfaceBoundaryValue (InterfaceCase interface_case, int id, amrex::Real x, amrex::Real y, amrex::Real z) noexcept
+amrex::Real interfaceExactNormalDerivative (InterfaceCase interface_case, int id, amrex::Real x, amrex::Real y, amrex::Real z) noexcept
 {
     const InterfaceProblem problem = interfaceProblem(interface_case);
     const amrex::Real p[3] = {x, y, z};
     amrex::Real grad[3], n[3];
-    const amrex::Real phi = problemSolution(problem, p, grad);
-    if (problem.hole_type[id] == BoundaryType::dirichlet) { return phi; }
-
-    holeOffset(problem, id, p, n);
+    problemSolution(problem, p, grad);
+    holeLevelSet(problem, id, p, n);
     return AMREX_D_TERM(grad[0]*n[0], + grad[1]*n[1], + grad[2]*n[2]);
+}
+
+// g on a Dirichlet interface, h = dphi/dn on a Neumann one
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+amrex::Real interfaceBoundaryValue (InterfaceCase interface_case, int id, amrex::Real x, amrex::Real y, amrex::Real z) noexcept
+{
+    if (interfaceProblem(interface_case).hole_type[id] != BoundaryType::dirichlet)
+    {
+        return interfaceExactNormalDerivative(interface_case, id, x, y, z);
+    }
+    return interfaceExactSolution(interface_case, x, y, z);
 }
 
 // f outside the holes; its value inside them is never read

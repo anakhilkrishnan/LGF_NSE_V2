@@ -148,11 +148,16 @@ poisson.solve(f, phi);                                                  // cell-
 ## every case on 128/256/512 (2D) or 32/64/128 (3D, where n_lookup must be 16)
 ./lgfpoisson inputs simulate_interface=yes
 ./lgfpoisson inputs simulate_interface=yes interface.volume_solver=mlmg interface.cases="mixed_pair"
+
+## the demonstration case, with plotfiles and VTK point files for VisIt
+./lgfpoisson inputs simulate_interface=yes interface.cases="perturbed_cluster" interface.n_cells="256 512 1024" interface.write_plot=true
 ```
 
-The cases (`Src/LGF_test/InterfaceConditions.H`) are exterior problems with exact solutions built from charges, dipoles and radial source bumps: constant and cos(theta) data on a Dirichlet or a Neumann hole, a hole cutting a source, and two holes with mixed conditions. For each grid the bench checks the geometry against the exact interface (crossings and markers on the surface, normals, curvature), then the solve: phi outside the holes, sigma at the markers where it has a closed form, and the 2D far-field constant. A case passes when every error converges at `interface.min_order` (1.8) or better, judged by the order fitted over all grids or between the two finest. The program exits with status 1 if any case fails.
+The cases (`Src/LGF_test/InterfaceConditions.H`) are exterior problems with exact solutions built from charges, dipoles and radial source bumps: constant and cos(theta) data on a Dirichlet or a Neumann hole, a hole cutting a source, two holes with mixed conditions, and `perturbed_cluster`. That last one is the demonstration: three bodies in 2D, four in 3D, each a sphere whose radius is modulated by one harmonic (`R(1 + eps Y(n))`, with Y a harmonic polynomial of degree 2 to 5 on the rotated unit direction n and eps 0.08 to 0.12), with Dirichlet data that varies along every surface. The exact phi is the field of point charges and dipoles placed inside the bodies, so it is harmonic outside them and exact for any shape. The bodies' level set is not a distance (it is a normalised radial graph), which also checks that the geometry needs only a level set with |grad psi| near 1. The case needs at least 128 cells (2D) or 64 (3D) per direction; smaller grids are skipped.
 
-All 7 cases pass in 2D (128/256/512, with LGF and MLMG) and in 3D (32/64/128, LGF):
+For each grid the bench checks the geometry against the exact interface (crossings and markers on the surface, normals, curvature), then the solve: phi outside the holes, sigma at the markers where it has a closed form, the 2D far-field constant, and dphi/dn at the crossings (the one-sided slope the solve already fits, against the exact gradient dotted with the level-set normal; rms over crossings whose arm is within 45 degrees of the normal, with the max needing one order less). A case passes when every error converges at `interface.min_order` (1.8) or better, judged by the order fitted over all grids or between the two finest. The program exits with status 1 if any case fails. With `interface.write_plot=true` each case and grid writes a plotfile (Source, Phi, Phi_Exact, Error, Hole, Psi) and two legacy VTK point files beside it: `_markers.vtk` (sigma) and `_crossings.vtk` (dphi/dn, its exact value and error, arm alignment).
+
+All 8 cases pass in 2D (128/256/512, with LGF and MLMG) and in 3D (32/64/128, LGF):
 
 | case | 2D phi | 2D sigma (max) | 3D phi | 3D sigma (max) |
 |---|---|---|---|---|
@@ -163,6 +168,7 @@ All 7 cases pass in 2D (128/256/512, with LGF and MLMG) and in 3D (32/64/128, LG
 | dirichlet_source | 1.98 | - | 2.52 | - |
 | neumann_source | 2.76 | - | 2.06 | - |
 | mixed_pair | 2.42 | - | 2.13 | - |
+| perturbed_cluster | 2.80 (finest pair 2.13) | - | 2.59 | - |
 
 GMRES takes 25 to 130 iterations at the default tolerance (1e-10; the Galerkin system is first-kind for Dirichlet holes, so its residual understates the error in sigma by about 1/h). The settings and the reasons for their defaults are documented in `Src/LGF_sharp_int/SharpInterfaceConfig.H`.
 

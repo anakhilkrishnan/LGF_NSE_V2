@@ -1,3 +1,7 @@
+#include <fstream>
+#include <iomanip>
+#include <utility>
+
 #include <MyFunctions.H>
 #include <LevelSetSampling.H>
 
@@ -10,7 +14,10 @@ amrex::Vector<InterfaceTestCase> interfaceCatalogue()
         {"neumann_dipole",     InterfaceCase::neumann_dipole,     "dphi/dn = cos(theta) on a circle (sphere)"},
         {"dirichlet_source",   InterfaceCase::dirichlet_source,   "Dirichlet hole cutting a bump of source: f and its jump [f]"},
         {"neumann_source",     InterfaceCase::neumann_source,     "Neumann hole cutting a bump of source: f and its jump [f]"},
-        {"mixed_pair",         InterfaceCase::mixed_pair,         "two holes, Dirichlet and Neumann, a source cutting the second"}
+        {"mixed_pair",         InterfaceCase::mixed_pair,         "two holes, Dirichlet and Neumann, a source cutting the second"},
+        {"perturbed_cluster",  InterfaceCase::perturbed_cluster,
+         "three (3D: four) harmonically perturbed spheres, Dirichlet data from charges and dipoles inside them",
+         (AMREX_SPACEDIM == 2) ? 128 : 64}
     };
 }
 
@@ -263,13 +270,36 @@ namespace
         return cell.str();
     }
 
+    // points with scalar fields, as a legacy-VTK file (VisIt and ParaView read it)
+    void writePointFile(const std::string& file_name, const std::string& title,
+                        const amrex::Vector<amrex::Array<amrex::Real, 3>>& points,
+                        const amrex::Vector<std::pair<std::string, amrex::Vector<amrex::Real>>>& fields)
+    {
+        if (!amrex::ParallelDescriptor::IOProcessor()) { return; }
+
+        std::ofstream out(file_name);
+        out << std::setprecision(12);
+        out << "# vtk DataFile Version 3.0\n" << title << "\nASCII\nDATASET POLYDATA\n";
+        out << "POINTS " << points.size() << " double\n";
+        for (const auto& p : points) { out << p[0] << " " << p[1] << " " << p[2] << "\n"; }
+        out << "VERTICES " << points.size() << " " << 2 * points.size() << "\n";
+        for (std::size_t q = 0; q < points.size(); ++q) { out << "1 " << q << "\n"; }
+        out << "POINT_DATA " << points.size() << "\n";
+        for (const auto& field : fields)
+        {
+            out << "SCALARS " << field.first << " double 1\nLOOKUP_TABLE default\n";
+            for (amrex::Real value : field.second) { out << (std::isfinite(value) ? value : 0.0) << "\n"; }
+        }
+    }
+
     void writeInterfacePlot(const InterfaceBenchConfig& config, const InterfaceResult& result, const amrex::Geometry& geom,
-                            const InterfaceGeometry& geometry, const amrex::MultiFab& source, const amrex::MultiFab& phi,
-                            const amrex::MultiFab& phi_exact)
+                            const SharpInterfacePoisson& poisson, const amrex::MultiFab& psi, const amrex::MultiFab& source,
+                            const amrex::MultiFab& phi, const amrex::MultiFab& phi_exact, InterfaceCase interface_case)
     {
         BL_PROFILE("<I/O> writeInterfacePlot");
+        const InterfaceGeometry& geometry = poisson.getGeometry();
 
-        amrex::MultiFab plot_mf(phi.boxArray(), phi.DistributionMap(), 5, 0);
+        amrex::MultiFab plot_mf(phi.boxArray(), phi.DistributionMap(), 6, 0);
         amrex::MultiFab::Copy(plot_mf, source, 0, 0, 1, 0);
         amrex::MultiFab::Copy(plot_mf, phi, 0, 1, 1, 0);
         amrex::MultiFab::Copy(plot_mf, phi_exact, 0, 2, 1, 0);
@@ -277,10 +307,55 @@ namespace
         amrex::MultiFab::Subtract(plot_mf, phi_exact, 0, 3, 1, 0);
         amrex::MultiFab::Copy(plot_mf, geometry.holeMask(), 0, 4, 1, 0);
 
-        const amrex::Vector<std::string> varnames = {"Source", "Phi", "Phi_Exact", "Error", "Hole"};
+        // psi of the union of the holes: the largest component; its zero contour draws every body
+        const int n_comp = psi.nComp();
+        for (amrex::MFIter mfi(plot_mf); mfi.isValid(); ++mfi)
+        {
+            const auto out = plot_mf.array(mfi);
+            const auto psi_arr = psi.const_array(mfi);
+            amrex::ParallelFor(mfi.validbox(), [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+            {
+                amrex::Real largest = psi_arr(i, j, k, 0);
+                for (int c = 1; c < n_comp; ++c) { largest = amrex::max(largest, psi_arr(i, j, k, c)); }
+                out(i, j, k, 5) = largest;
+            });
+        }
+
+        const amrex::Vector<std::string> varnames = {"Source", "Phi", "Phi_Exact", "Error", "Hole", "Psi"};
         const std::string plotfile_name = amrex::Concatenate(config.plot_prefix + "_" + result.case_name + "_", result.n_cell);
         WriteSingleLevelPlotfile(plotfile_name, plot_mf, varnames, geom, 0.0, 0);
-        amrex::Print() << "    plotfile written to " << plotfile_name << "\n";
+
+        // markers with sigma, crossings with dphi/dn and its error
+        const amrex::Vector<amrex::Real> density = poisson.densityAtMarkers();
+        amrex::Vector<amrex::Array<amrex::Real, 3>> points;
+        amrex::Vector<amrex::Real> interface_id;
+        for (const MarkerPoint& mp : geometry.hostMarkers())
+        {
+            points.push_back({mp.position[0], mp.position[1], (AMREX_SPACEDIM == 3) ? mp.position[AMREX_SPACEDIM - 1] : 0.0});
+            interface_id.push_back(mp.interface_id);
+        }
+        writePointFile(plotfile_name + "_markers.vtk", "markers of " + result.case_name, points,
+                       {{"sigma", density}, {"interface", interface_id}});
+
+        const amrex::Vector<amrex::Real>& normal_derivative = poisson.normalDerivativeAtCrossings();
+        amrex::Vector<amrex::Real> flux_exact, flux_error, alignment;
+        points.clear();
+        interface_id.clear();
+        for (int a = 0; a < geometry.nCrossing(); ++a)
+        {
+            const CrossingPoint& cp = geometry.hostCrossings()[a];
+            const amrex::Real z = (AMREX_SPACEDIM == 3) ? cp.position[AMREX_SPACEDIM - 1] : 0.0;
+            points.push_back({cp.position[0], cp.position[1], z});
+            interface_id.push_back(cp.interface_id);
+            flux_exact.push_back(interfaceExactNormalDerivative(interface_case, cp.interface_id, cp.position[0], cp.position[1], z));
+            flux_error.push_back(normal_derivative[a] - flux_exact.back());
+            alignment.push_back(amrex::Math::abs(cp.normal[cp.dir]));
+        }
+        writePointFile(plotfile_name + "_crossings.vtk", "crossings of " + result.case_name, points,
+                       {{"dphi_dn", normal_derivative}, {"dphi_dn_exact", flux_exact}, {"dphi_dn_error", flux_error},
+                        {"arm_alignment", alignment}, {"interface", interface_id}});
+
+        amrex::Print() << "    plotfile written to " << plotfile_name << " (with _markers.vtk, _crossings.vtk)\n";
     }
 
     // one case on one grid
@@ -308,9 +383,9 @@ namespace
         // the geometry, and the volume solver behind the interface solve
         std::unique_ptr<InterfaceGeometry> geometry;
         std::unique_ptr<VolumeSolver> volume_solver;
+        amrex::MultiFab psi(ba, dm, n_interface, config.solver_config.psiGhost());
         result.t_setup = timedCall([&] ()
         {
-            amrex::MultiFab psi(ba, dm, n_interface, config.solver_config.psiGhost());
             fillLevelSet(psi, geom, test_case.id);
             geometry = std::make_unique<InterfaceGeometry>(geom, ba, dm, psi, config.solver_config);
             volume_solver = makeBenchVolumeSolver(config, geom, ba, dm, test_case.id);
@@ -344,7 +419,7 @@ namespace
                        << ((result.gmres_status == 0) ? "" : " (NOT converged)") << ", setup " << result.t_setup
                        << " s, solve " << result.t_solve << " s\n";
 
-        if (config.write_plot) { writeInterfacePlot(config, result, geom, *geometry, source, phi, phi_exact); }
+        if (config.write_plot) { writeInterfacePlot(config, result, geom, poisson, psi, source, phi, phi_exact, test_case.id); }
 
         return result;
     }
@@ -427,6 +502,31 @@ void checkInterfaceSolution(const SharpInterfacePoisson& poisson, const amrex::M
         result.density_error = density_error;
         result.density_rms = std::sqrt(density_square_sum / static_cast<amrex::Real>(markers.size()));
     }
+
+    // dphi/dn on the exterior side, on the arms as close to the normal as every surface point has
+    // one: dividing by n_d magnifies the trace's errors on the others
+    const amrex::Vector<amrex::Real>& normal_derivative = poisson.normalDerivativeAtCrossings();
+    const amrex::Real min_alignment = 1.0 / std::sqrt(amrex::Real(AMREX_SPACEDIM));
+    amrex::Real flux_error = 0.0;
+    amrex::Real flux_square_sum = 0.0;
+    int n_flux = 0;
+    for (int a = 0; a < geometry.nCrossing(); ++a)
+    {
+        const CrossingPoint& cp = geometry.hostCrossings()[a];
+        if (amrex::Math::abs(cp.normal[cp.dir]) < min_alignment) { continue; }
+        const amrex::Real* p = cp.position;
+#if (AMREX_SPACEDIM == 2)
+        const amrex::Real exact = interfaceExactNormalDerivative(interface_case, cp.interface_id, p[0], p[1], 0.0);
+#else
+        const amrex::Real exact = interfaceExactNormalDerivative(interface_case, cp.interface_id, p[0], p[1], p[2]);
+#endif
+        const amrex::Real error = amrex::Math::abs(normal_derivative[a] - exact);
+        flux_error = amrex::max(flux_error, error);
+        flux_square_sum += error * error;
+        ++n_flux;
+    }
+    result.flux_error = flux_error;
+    result.flux_rms = std::sqrt(flux_square_sum / amrex::max(n_flux, 1));
 
     // the 2D far-field constant, when the solve found it
     const amrex::Real exact_constant = interfaceFarField(interface_case).exact_constant;
@@ -527,8 +627,19 @@ int runInterfaceBench()
         amrex::Vector<InterfaceResult> results;
         for (int n_cell : config.n_cells)
         {
+            if (n_cell < test_case.min_cells)
+            {
+                amrex::Print() << "  n_cell " << n_cell << " skipped: this case needs at least " << test_case.min_cells
+                               << " cells per direction\n";
+                continue;
+            }
             amrex::Print() << "  n_cell " << n_cell << "\n";
             results.push_back(runInterfaceCase(test_case, config, n_cell));
+        }
+        if (results.empty())
+        {
+            amrex::Print() << "  " << test_case.name << " -> SKIPPED (no grid fine enough)\n";
+            continue;
         }
 
         amrex::Vector<int> n_cells;
@@ -542,6 +653,9 @@ int runInterfaceBench()
         ErrorSeries density_error{"max|sig|", {}, config.min_order};
         ErrorSeries density_rms{"rms|sig|", {}, config.min_order};
         ErrorSeries constant_error{"|c-ex|", {}, config.min_order};
+        // dphi/dn by its rms; the max settles late on curved bodies (see InterfaceBench.H)
+        ErrorSeries flux_rms{"rms|dn|", {}, config.min_order};
+        ErrorSeries flux_error{"max|dn|", {}, config.min_order - 1.0};
 
         bool is_pass = true;
         for (const InterfaceResult& r : results)
@@ -555,6 +669,8 @@ int runInterfaceBench()
             density_error.errors.push_back(r.density_error);
             density_rms.errors.push_back(r.density_rms);
             constant_error.errors.push_back(r.constant_error);
+            flux_error.errors.push_back(r.flux_error);
+            flux_rms.errors.push_back(r.flux_rms);
 
             std::ostringstream spacing;
             spacing << std::fixed << std::setprecision(2) << r.marker_spacing[0] << "/" << r.marker_spacing[1] << "/"
@@ -573,7 +689,8 @@ int runInterfaceBench()
         is_pass = printConvergenceTable("geometry", n_cells, {"crossings", "markers", "spacing"}, geometry_rows,
                                         {crossing_error, marker_error, normal_error, curvature_error}) && is_pass;
         is_pass = printConvergenceTable("solve", n_cells, {"markers", "GMRES", "solve(s)"}, solve_rows,
-                                        {phi_error, density_rms, density_error, constant_error}) && is_pass;
+                                        {phi_error, density_rms, density_error, constant_error, flux_rms, flux_error})
+                  && is_pass;
 
         amrex::Print() << "  " << test_case.name << " -> " << (is_pass ? "PASS" : "FAIL") << "\n";
         n_fail += is_pass ? 0 : 1;

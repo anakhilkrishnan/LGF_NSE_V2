@@ -91,6 +91,7 @@ class SharpInterfacePoisson
 
         // the last solve
         InterfaceVector unknowns;
+        amrex::Vector<amrex::Real> normal_derivative;   // dphi/dn on the exterior side, per crossing
         amrex::Real free_constant = 0.0;
         int n_iteration = 0;
         int gmres_status = -1;
@@ -130,6 +131,12 @@ class SharpInterfacePoisson
         // sigma at the markers, from the last solve, on the host
         amrex::Vector<amrex::Real> densityAtMarkers() const;
 
+        // dphi/dn on the exterior side at every crossing, from the last solve, on the host: the
+        // surface flux (or wall shear, in a flow). Read off the trace like a Neumann row,
+        // (D phi - sum_t t_d D_t E phi) / n_d, so it is most accurate on the arms closest to the
+        // normal; NaN where n_d = 0
+        const amrex::Vector<amrex::Real>& normalDerivativeAtCrossings() const { return normal_derivative; }
+
         // THE PIECES. Public for GMRES's operator and because CUDA does not allow device lambdas
         // in private member functions; each is collective over the ranks
 
@@ -160,6 +167,9 @@ class SharpInterfacePoisson
         // the boundary-condition rows of the traces in trace_value and trace_slope, into row_value;
         // constant (a device pointer, or null) is added to the Dirichlet rows
         void assembleRows(const amrex::Real* constant);
+
+        // dphi/dn on the exterior side at every crossing of the field u, into normal_derivative
+        void computeNormalDerivative(const amrex::MultiFab& u);
 };
 
 // the operator amrex::GMRES works with: SharpInterfacePoisson's, unpreconditioned

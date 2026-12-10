@@ -40,6 +40,9 @@
  *        sigma      |sigma - sigma_exact| over the markers, max and rms, where sigma has a
  *                   closed form
  *        c          |c - c_exact|, the 2D far-field constant, when the solve finds it
+ *        dphi/dn    |dphi/dn - exact| on the exterior side, rms and max, over the crossings whose
+ *                   arm is as close to the normal as every surface point has one (|n_d| >= 1/sqrt(d)):
+ *                   the surface flux, exact for every case and every hole shape
  *      and GMRES must converge.
  *
  * PASS: for every error, the order fitted over all grids or the order between the two finest grids
@@ -48,6 +51,10 @@
  * weigh by delta^2 / h^2 ~ h, needs one order less; GMRES converges on every grid; markers keep
  * their spacing. With a single grid only the sanity checks apply. Expect 4 (positions), 3 (normals) and 2 (curvature) with the cubic interpolant of psi,
  * and 2 for phi and sigma.
+ *
+ * dphi/dn is judged by its rms; its max need only converge at one order less. On the perturbed
+ * bodies the max sits in the concave troughs of the most curved one and settles late (2D, orders
+ * 1.7 then 2.2 on 256/512/1024, with the rms at 2.0 throughout); on the spheres it is 2.2 to 2.7.
  *
  * sigma is checked in both its max and its rms over the markers. With the quadratic trace
  * (interface.trace_points = 3) the max converges more slowly where sigma varies along the
@@ -61,6 +68,7 @@ struct InterfaceTestCase
     std::string name;
     InterfaceCase id;
     std::string description;
+    int min_cells = 0;    // coarser grids are skipped: the bodies would sit closer than the solve allows
 };
 
 // every input of an interface bench run (prefix "interface.", read once)
@@ -76,6 +84,8 @@ struct InterfaceBenchConfig
     std::string volume_solver = "lgf";    // lgf | mlmg
     int n_lookup = 32;
 
+    // plotfiles of f, phi, phi_exact, the error, the hole mask and psi (largest over the holes), with
+    // two VTK point files beside each: the markers with sigma, the crossings with dphi/dn
     bool write_plot = false;
     std::string plot_prefix = "./Results/plt_interface";
 
@@ -101,6 +111,8 @@ struct InterfaceResult
     amrex::Real density_error = std::numeric_limits<amrex::Real>::quiet_NaN();    // max |sigma - sigma_exact|
     amrex::Real density_rms = std::numeric_limits<amrex::Real>::quiet_NaN();      // rms of the same
     amrex::Real constant_error = std::numeric_limits<amrex::Real>::quiet_NaN();   // |c - c_exact|
+    amrex::Real flux_error = std::numeric_limits<amrex::Real>::quiet_NaN();       // max |dphi/dn - exact| at crossings
+    amrex::Real flux_rms = std::numeric_limits<amrex::Real>::quiet_NaN();         // rms of the same
     int n_iteration = 0;
     int gmres_status = -1;
     amrex::Real t_setup = 0.0;            // geometry and solver construction
@@ -135,7 +147,7 @@ std::unique_ptr<VolumeSolver> makeBenchVolumeSolver(const InterfaceBenchConfig& 
 // the geometry against the exact interface
 void checkInterfaceGeometry(const InterfaceGeometry& geometry, InterfaceCase interface_case, InterfaceResult& result);
 
-// the solution against the exact one: phi outside the holes, sigma at the markers, c
+// the solution against the exact one: phi outside the holes, sigma at the markers, c, dphi/dn
 void checkInterfaceSolution(const SharpInterfacePoisson& poisson, const amrex::MultiFab& phi,
                             const amrex::MultiFab& phi_exact, InterfaceCase interface_case, InterfaceResult& result);
 

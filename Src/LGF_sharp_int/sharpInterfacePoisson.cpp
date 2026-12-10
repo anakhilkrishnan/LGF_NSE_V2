@@ -5,6 +5,7 @@
 #include <AMReX_Print.H>
 
 #include <cmath>
+#include <limits>
 #include <string>
 
 #include <JumpCorrection.H>
@@ -208,6 +209,34 @@ void SharpInterfacePoisson::assembleRows(const amrex::Real* constant)
     });
 }
 
+void SharpInterfacePoisson::computeNormalDerivative(const amrex::MultiFab& u)
+{
+    const int n_crossing = geometry.nCrossing();
+    extractTraces(u, trace_value, &trace_slope);
+    for (int t = 0; t < SHARP_N_TANGENT; ++t)
+    {
+        geometry.crossingSlope(t).apply(trace_value.dataPtr(), trace_surface_slope.dataPtr() + t * n_crossing);
+    }
+
+    // n_d dphi/dn = d_d phi - sum_t t_d d_t phi, as in the Neumann rows
+    const CrossingPoint* crossings = geometry.deviceCrossings();
+    const amrex::Real* slope = trace_slope.dataPtr();
+    const amrex::Real* surface_slope = trace_surface_slope.dataPtr();
+    amrex::Real* out = row_value.dataPtr();
+    amrex::ParallelFor(n_crossing, [=] AMREX_GPU_DEVICE (int a) noexcept
+    {
+        const CrossingPoint& cp = crossings[a];
+        const int d = cp.dir;
+        amrex::Real tangential = 0.0;
+        for (int t = 0; t < SHARP_N_TANGENT; ++t) { tangential += cp.tangent[t][d] * surface_slope[t * n_crossing + a]; }
+        out[a] = (cp.normal[d] != 0.0) ? (slope[a] - tangential) / cp.normal[d]
+                                       : std::numeric_limits<amrex::Real>::quiet_NaN();
+    });
+
+    normal_derivative.resize(n_crossing);
+    amrex::Gpu::copy(amrex::Gpu::deviceToHost, row_value.begin(), row_value.end(), normal_derivative.begin());
+}
+
 void SharpInterfacePoisson::applyOperator(const InterfaceVector& x, InterfaceVector& y)
 {
     applyGalerkinOperator(x, y);
@@ -376,6 +405,8 @@ void SharpInterfacePoisson::solve(const amrex::MultiFab& source, amrex::MultiFab
     {
         free_constant = far_field_constant;
     }
+
+    computeNormalDerivative(volume_field);
 
     const int n_ghost = amrex::min(phi.nGrow(), SHARP_TRACE_GHOST);
     amrex::MultiFab::Copy(phi, volume_field, 0, 0, 1, n_ghost);

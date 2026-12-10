@@ -1,3 +1,33 @@
+# Perturbed-sphere cluster: a demonstration case for the sharp-interface solve
+
+December 2026, branch `feat/perturbed-cluster` (from `feat/sharp-interface`), written by Claude.
+
+- **Case `perturbed_cluster`** (`InterfaceConditions.H`): three bodies in 2D, four in 3D, each a
+  sphere with one harmonic on its surface, all Dirichlet, with data varying along every surface.
+  The exact phi is the field of charges and dipoles inside the bodies, so it holds for any shape.
+- **Perturbed holes for every case.** `InterfaceProblem` gains a mode, amplitude and two angles
+  per hole (`setPerturbation`). A hole's level set is `(R(1 + eps Y(n)) - r) / scale`, with Y a
+  harmonic polynomial of the rotated unit direction n (2D: Re((x+iy)^k); 3D: degrees 2 to 4) and
+  `scale` keeping |grad psi| within about 2% of 1 on the surface. Mode 0 is the sphere, and the
+  earlier cases are unchanged. A first try used the solid harmonic `R - r + eps R^(1-l) H_l(x-c)`;
+  it grows like r^l, so the surface did not close for k = 5, and for l = 4 it had a second
+  surface at 1.75R.
+- **Neumann data comes from the level-set normal** (`interfaceExactNormalDerivative`), so a
+  Neumann hole can be perturbed too.
+- **dphi/dn at the crossings.** `SharpInterfacePoisson::computeNormalDerivative(u)` turns the
+  one-sided slope the solve already fits into dphi/dn at each crossing; `solve()` stores it
+  (`normalDerivativeAtCrossings()`). The bench compares it with the exact value: rms over
+  crossings whose arm is within 45 degrees of the normal must converge at `min_order`, the max
+  at `min_order - 1`. The max is set by arms that meet a concave trough obliquely (2D orders
+  1.7 on the cluster, against 2.0 for the rms).
+- **Bench output.** Plotfiles gain `Psi`, and each one gets two VTK point files beside it,
+  `_markers.vtk` (sigma) and `_crossings.vtk` (dphi/dn, exact, error, arm alignment).
+  A case can set a smallest grid (`min_cells`); smaller grids are skipped.
+- **Results.** 8 of 8 cases pass in 2D (128/256/512, LGF and MLMG for the new case) and 3D
+  (32/64/128). The cluster: 2D phi 2.16e-4, 1.96e-5, 4.48e-6, 1.12e-6 on 128 to 1024 (finest
+  pair order 2.00); 3D phi 3.5e-3, 5.9e-4 on 64/128 (order 2.59). GMRES takes 53 to 160
+  iterations in 2D and 85 to 114 in 3D.
+
 # Sharp-interface Poisson solve (`Src/LGF_sharp_int`)
 
 December 2026, branch `feat/sharp-interface` (from `feat/SDF`), written by Claude. It adds

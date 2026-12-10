@@ -50,7 +50,8 @@ plot_prefix = "./Results/plt"
 # yes: run the interface bench instead of the suite above; the interface.* entries are its own
 simulate_interface = no
 # dirichlet_constant neumann_constant dirichlet_dipole neumann_dipole dirichlet_source
-# neumann_source mixed_pair, or all
+# neumann_source mixed_pair perturbed_cluster, or all (perturbed_cluster skips grids below 128 in
+# 2D and 64 in 3D; it is best run on 256 512 1024 2048 in 2D and 64 128 256 in 3D)
 interface.cases = all
 # grids of the convergence study, cells per direction over interface.domain_lo ... domain_hi;
 # default 128 256 512 in 2D, 32 64 128 in 3D (where n_lookup must be 16, the 3D table's size)
@@ -69,6 +70,7 @@ interface.band_width = 1.0
 # the solve for sigma: GMRES tolerance (relative), and 0 silent, 1 a line per solve, 2 every iteration
 interface.gmres_tol = 1.0e-10
 interface.gmres_verbose = 0
-# plotfiles of f, phi, phi_exact, the error and the hole mask, one per case and grid
+# plotfiles of f, phi, phi_exact, the error, the hole mask and psi, one per case and grid, each with
+# two VTK point files: <plotfile>_markers.vtk (sigma) and <plotfile>_crossings.vtk (dphi/dn, its error)
 interface.write_plot = false
 interface.plot_prefix = "./Results/plt_interface"
