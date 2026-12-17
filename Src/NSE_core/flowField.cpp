@@ -329,12 +329,15 @@ amrex::MultiFab computePlotDivU(const FlowField& state)
     return out;
 }
 
-amrex::Real computeDivUMaxNorm(const FlowField& input_state, const amrex::BoxArray* restrict_ba)
+amrex::Real computeDivUMaxNorm(const FlowField& input_state, const amrex::BoxArray* restrict_ba,
+                               const amrex::MultiFab* cell_mask)
 {
     BL_PROFILE("<Compute> computeDivUMaxNorm()");
 
     // function to reduce state directly into divUMaxNorm
-    // optionally takes ba input and restricts norm computation to those boxes
+    // optionally takes ba input and restricts norm computation to those boxes, and a cell-centred
+    // mask on the state's grid whose zero cells are left out (the cells inside immersed bodies,
+    // BodyProjection::fluidMask())
 
     amrex::ReduceOps<amrex::ReduceOpMax> reduce_op;
     amrex::ReduceData<amrex::Real> reduce_data(reduce_op);
@@ -355,9 +358,13 @@ amrex::Real computeDivUMaxNorm(const FlowField& input_state, const amrex::BoxArr
         AMREX_D_TERM(auto const& u = input_state.getVel(0).const_array(mfi);,
                     auto const& v = input_state.getVel(1).const_array(mfi);,
                     auto const& w = input_state.getVel(2).const_array(mfi);)
+        const bool has_mask = (cell_mask != nullptr);
+        auto const& mask = has_mask ? cell_mask->const_array(mfi) : amrex::Array4<amrex::Real const>{};
 
         reduce_op.eval(bx, reduce_data, [=] AMREX_GPU_DEVICE (int i, int j, int k) -> ReduceTuple
             {
+                if (has_mask && mask(i,j,k) == 0.0) { return { amrex::Real(0.0) }; }
+
                 // discrete divergence at cell (i,j,k) from surrounding faces
                 amrex::Real div =
                     AMREX_D_TERM(  (u(i+1,j,k) - u(i,j,k)) * invdx[0],

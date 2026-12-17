@@ -20,6 +20,7 @@
 #include <InterfaceTracker.H>
 #include <FreestreamVelocity.H>
 #include <InitialSDF.H>
+#include <ImmersedBodies.H>
 
 
 using namespace amrex;

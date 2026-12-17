@@ -1,0 +1,83 @@
+# 2D vortex dipole meeting a circular cylinder (a 2D build: -DAMReX_SPACEDIM=2)
+#
+# The dipole (dipole_cylinder in InitialVorticity.H: Gamma = 1, half-separation b = 0.5, core
+# delta = 0.1, starting at x = -1.5) travels in +x at about Gamma / (4 pi b) = 0.16 towards a
+# cylinder of radius b at the origin (ImmersedBodies.H). The cylinder is felt only through the
+# projection (BodyProjection.H): the wall condition below, no no-slip. Re = Gamma / nu = 4000.
+#
+#   cp inputs_2d_dipole_cylinder inputs   (or pass it: mpiexec -n 4 ./nserun inputs_2d_dipole_cylinder)
+
+amrex.max_gpu_streams = 128
+
+# manual refinement parameter (sets n_cell = n_cell_base x refine_ratio)
+refine_ratio = 1
+
+# grid: h = 0.01 (delta / h = 10, cylinder radius 50 cells); the search domain only has to hold
+# the flow, the solve runs on the snug domain inside it
+n_cell_base = 800 800
+max_grid_size = 32 32
+search_domain_lo = -4.0 -4.0
+search_domain_hi = 4.0 4.0
+
+search_to_fine_refine_ratio = 4
+n_ghost = 3 # must be >= 2
+n_ghost_max = 4
+n_IF = 3
+n_comp = 1
+regrid_int = 100
+n_buffer_box = 2
+n_shed_box = 1
+
+# time: the dipole reaches the cylinder near t = 6; dt = 0.004 keeps u dt / h below about 0.5
+max_steps = -1
+t_start = 0.0
+t_stop = 20.0
+set_dt_base = 0.004
+cfl = 0.5                       # not used
+
+invRe = 2.5e-4                  # Re = Gamma / nu = 4000
+support_threshold = 1.0e-7
+int_fact_threshold = 1.0e-10
+
+n_lookup = 32                   # the 2D LGF table
+
+# Poisson backend (see Src/LGF_core/LGFSolverFactory.H)
+# lgf.solver = fft              # fft | fmm | direct
+
+# no tracked interfaces in this case
+track_interface = false
+
+# the immersed bodies (the active case in ImmersedBodies.H) and the wall condition of the
+# projection: no_penetration (u . n = 0 on the surface: a slip wall) or zero_gradient
+# (d dhat / dn = 0: the predicted flow through the surface is kept)
+immersed_body = true
+immersed_body_bc = no_penetration
+
+# their sharp-interface solve (Src/LGF_sharp_int/SharpInterfaceConfig.H for the rest). One probe
+# sets each surface's row scale as well as four, and the scale is redone at every regrid
+interface.row_scale_probes = 1
+interface.gmres_tol = 1.0e-10
+interface.gmres_verbose = 0
+
+write_plot = true
+plot_int = 100                  # every 0.4 time units
+plot_pressure = true
+plot_only_support = true
+plot_dense = false
+plot_dense_int = 100
+plot_regrid = false
+n_files_per_MF = 32
+plot_dir = "./Results"
+plot_prefix = "/plt"
+
+write_chk = true
+start_from_chk = false
+chk_int = 500
+chk_dir = "./Checkpoints/main"
+altchk_dir = "./Checkpoints/alt"
+chk_prefix = "/chk"
+
+write_log = true
+log_int = 1
+log_dir = "./Logs"
+log_prefix = "/log.txt"

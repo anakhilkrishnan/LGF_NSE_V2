@@ -4,6 +4,7 @@ add_library(NSE_core_lib STATIC
                 flowField.cpp
                 ifherk.cpp
                 projectionWorkspace.cpp
+                bodyProjection.cpp
                 interfaceTracker.cpp
                 InterfaceDiscretization.H
                 InterfaceTracker.H
@@ -12,6 +13,7 @@ add_library(NSE_core_lib STATIC
                 FlowField.H
                 IFHERK.H
                 ProjectionWorkspace.H
+                BodyProjection.H
                 RKCoefficients.H
                 SpatialDiscretization.H
                 SolverConfig.H
@@ -28,5 +30,6 @@ target_include_directories(NSE_core_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # Direct CMake to NSE_run headers, namely InitialVorticity and FreestreamVelocity
 target_include_directories(NSE_core_lib PUBLIC ${PROJECT_SOURCE_DIR}/Src/NSE_run)
 
-# Link to AMReX so the core knows about MultiFabs and MPI
-target_link_libraries(NSE_core_lib PUBLIC LGF_core_lib AMReX::amrex)
+# Link to AMReX so the core knows about MultiFabs and MPI; the sharp-interface solve is what the
+# projection with immersed bodies is built on (BodyProjection.H)
+target_link_libraries(NSE_core_lib PUBLIC LGF_sharp_int_lib LGF_core_lib AMReX::amrex)

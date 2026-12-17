@@ -7,6 +7,11 @@ ProjectionWorkspace::ProjectionWorkspace(const amrex::Geometry& geom_in, const a
       stage(geom_in, ba_in, dm_in, config.n_comp, config.n_ghost),
       lgf_poisson_solver(makeLGFPoissonSolver(geom_in, ba_in, config.n_lookup, config.n_ghost_max))
 {
+    if (config.immersed_body)
+    {
+        body_projection = std::make_unique<BodyProjection>(geom_in, ba_in, dm_in, config);
+    }
+
     AMREX_ALWAYS_ASSERT_WITH_MESSAGE(n_ghost >= ifherk.nGhostRequired(),
         "n_ghost must be at least the IF stencil half-width");
     ifherk.printSummary();
@@ -94,6 +99,42 @@ void ProjectionWorkspace::computeGStage(const FlowField& st, int i, amrex::Real 
     }
 }
 
+void ProjectionWorkspace::solvePressure(const amrex::BoxArray& supp_ba,
+                                        const amrex::Array<amrex::MultiFab, AMREX_SPACEDIM>& wall_vel,
+                                        const amrex::GpuArray<amrex::Real, AMREX_SPACEDIM>& uinf,
+                                        amrex::MultiFab& dhat)
+{
+    if (body_projection)
+    {
+        body_projection->solveStage(divU, supp_ba, wall_vel, uinf, dhat);
+        body_gmres_iterations += body_projection->lastIterations();
+    }
+    else
+    {
+        lgf_poisson_solver->solvePoisson(divU, dhat, supp_ba);
+    }
+}
+
+void ProjectionWorkspace::computeDivergenceNorms(const FlowField& state, const amrex::BoxArray& supp_ba)
+{
+    // with bodies D u is zero outside them only: inside a body u is not the flow's
+    const amrex::MultiFab* cell_mask = body_projection ? &body_projection->fluidMask() : nullptr;
+
+    divU_max_norm                = divU.norm0(0, 0, false);
+    divU_at_end_max_norm         = computeDivUMaxNorm(state, nullptr, cell_mask);
+    divU_at_end_max_norm_support = computeDivUMaxNorm(state, &supp_ba, cell_mask);
+}
+
+void ProjectionWorkspace::projectOntoBodies(FlowField& state, amrex::Real time,
+                                            amrex::Array<amrex::MultiFab, AMREX_SPACEDIM>* also_corrected)
+{
+    if (!body_projection) { return; }
+
+    body_projection->projectVelocity(state.getVelArr(), freestreamVelocity(time), also_corrected);
+    state.setBoundary();
+    body_wall_flow = body_projection->measureWallFlow(state.getVelArr(), freestreamVelocity(time));
+}
+
 void ProjectionWorkspace::maskToSupport(amrex::Array<amrex::MultiFab, AMREX_SPACEDIM>& fld,
                                         const amrex::BoxArray& supp)
 {
@@ -143,13 +184,20 @@ void ProjectionWorkspace::initializePresField(FlowField& init_state,
     }
 
     divU.FillBoundary(init_state.getGeom().periodicity());
-    lgf_poisson_solver->solvePoisson(divU, init_state.getPres(), init_supp_ba);
+
+    // with bodies the wall condition is read off g alone: u_0 has no normal velocity on them
+    // already (projectOntoBodies() ran on it), and so neither has u_0 + u_inf
+    body_gmres_iterations = 0;
+    const amrex::GpuArray<amrex::Real, AMREX_SPACEDIM> no_freestream{};
+    solvePressure(init_supp_ba, w[1], no_freestream, init_state.getPres());
     init_state.getPres().mult(1.0 / (ifherk.aT(1,1) * ifherk.timeStep()), 0);      // dhat -> d, Eq. (31)
     init_state.getPres().FillBoundary(init_state.getGeom().periodicity());
 
-    divU_max_norm                = divU.norm0(0, 0, false);
-    divU_at_end_max_norm         = computeDivUMaxNorm(init_state);
-    divU_at_end_max_norm_support = computeDivUMaxNorm(init_state, &init_supp_ba);
+    computeDivergenceNorms(init_state, init_supp_ba);
+    if (body_projection)
+    {
+        body_wall_flow = body_projection->measureWallFlow(init_state.getVelArr(), freestreamVelocity(time));
+    }
 }
 
 
@@ -173,6 +221,8 @@ void ProjectionWorkspace::advanceTimeStep(FlowField& state_n, const amrex::BoxAr
 
     for (int d = 0; d < AMREX_SPACEDIM; ++d)                 // q^1 = u_k, Eq. (29)
     { amrex::MultiFab::Copy(q[d], state_n.getVel(d), 0, 0, 1, ng); }
+
+    body_gmres_iterations = 0;
 
     for (int i = 1; i <= rk_stages; ++i)
     {
@@ -217,7 +267,8 @@ void ProjectionWorkspace::advanceTimeStep(FlowField& state_n, const amrex::BoxAr
             { div_arr(i2,j2,k2) = discreteDivergenceF2C(i2,j2,k2, invdx, r_arr); });
         }
         divU.FillBoundary(geom.periodicity());
-        lgf_poisson_solver->solvePoisson(divU, stage.getPres(), supp_ba);
+        // u^i lives at t_n + c~_i dt: with bodies, u^i + u_inf there is what must be tangent to them
+        solvePressure(supp_ba, r, freestreamVelocity(time_n + ifherk.cT(i) * dt), stage.getPres());
         stage.getPres().FillBoundary(geom.periodicity());
 
         // --- rhs_vel = G dhat  (used twice: for u^i and for w^{i,i}) -------
@@ -245,6 +296,9 @@ void ProjectionWorkspace::advanceTimeStep(FlowField& state_n, const amrex::BoxAr
             }
         }
 
+        // with bodies: the faces across a surface hold the exterior slope of dhat, not the mix
+        if (body_projection) { body_projection->correctGradient(rhs_vel); }
+
         // --- u^i = H^i (r^i - G dhat).  Eq. (35) ---------------------------
         for (int d = 0; d < AMREX_SPACEDIM; ++d)
         {
@@ -271,9 +325,11 @@ void ProjectionWorkspace::advanceTimeStep(FlowField& state_n, const amrex::BoxAr
     // psi_{k+1} = psi^s
     if (tracker) { tracker->finishStep(); }
 
-    divU_max_norm                = divU.norm0(0, 0, false);
-    divU_at_end_max_norm         = computeDivUMaxNorm(state_n);
-    divU_at_end_max_norm_support = computeDivUMaxNorm(state_n, &supp_ba);
+    computeDivergenceNorms(state_n, supp_ba);
+    if (body_projection)
+    {
+        body_wall_flow = body_projection->measureWallFlow(state_n.getVelArr(), freestreamVelocity(time_n + dt));
+    }
 }
 
 void ProjectionWorkspace::regridOnto(const amrex::Geometry& new_geom, const amrex::BoxArray& new_ba, const amrex::DistributionMapping& new_dm)
@@ -289,6 +345,7 @@ void ProjectionWorkspace::regridOnto(const amrex::Geometry& new_geom, const amre
 
     // update the Poisson solver
     lgf_poisson_solver->regridOnto(new_geom, new_ba, new_dm);
+    if (body_projection) { body_projection->regridOnto(new_geom, new_ba, new_dm); }
 
     // the interface registers live in InterfaceTracker, which drops them in its own regrid()
 }

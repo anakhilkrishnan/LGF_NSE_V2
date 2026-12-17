@@ -1,5 +1,7 @@
 #include <DomainManager.H>
 
+#include <cmath>
+
 DomainManager::DomainManager(const SolverConfig& config)
 {   
     // at constructor call, a coarse mesh with 'search' params is created this
@@ -419,6 +421,25 @@ void DomainManager::computeSuppBoxArr(const FlowField& state, amrex::Real time, 
     h_tag_arr.resize(supp_tag_arr.size());
     amrex::Gpu::copy(amrex::Gpu::deviceToHost, supp_tag_arr.begin(), supp_tag_arr.end(), h_tag_arr.begin());
 
+    // boxes over the kept region (the immersed bodies) stay in the support, flow or not
+    if (is_region_kept)
+    {
+        const amrex::Geometry& tag_geom = state.getGeom();
+        amrex::IntVect region_lo, region_hi;
+        for (int d = 0; d < AMREX_SPACEDIM; ++d)
+        {
+            region_lo[d] = static_cast<int>(std::floor((kept_region.lo(d) - tag_geom.ProbLo(d)) * tag_geom.InvCellSize(d)));
+            region_hi[d] = static_cast<int>(std::floor((kept_region.hi(d) - tag_geom.ProbLo(d)) * tag_geom.InvCellSize(d)));
+        }
+        const amrex::Box region_cells(region_lo, region_hi);
+
+        int local_i = 0;
+        for (amrex::MFIter mfi(state.getPres()); mfi.isValid(); ++mfi, ++local_i)
+        {
+            if (mfi.validbox().intersects(region_cells)) { h_tag_arr[local_i] = 1; }
+        }
+    }
+
     // create a box vector containing only the tagged boxes
     amrex::Vector<amrex::Box> local_tagged_boxes;
     {
@@ -671,19 +692,24 @@ void DomainManager::checkAndRefreshVelocity(FlowField& state, LGFPoissonSolver& 
     }
 
     // check and perform if a refresh is needed
-    if (step % computeRegridInterval(state) == 0 || did_snug_domain_change)
+    did_refresh_velocity = (step % computeRegridInterval(state) == 0 || did_snug_domain_change);
+    if (did_refresh_velocity)
     {
         vort = computeVorticity(state);
         vor2vel(state.getVelArr(), vort, lgf_poisson_solver);
-
-        for (int idim = 0; idim < AMREX_SPACEDIM; ++idim)
-        {
-            refresh_err_max_norm[idim] = vel_refresh_err[idim].norm0(0, 0, false);
-        }
-
-        amrex::Print() << "Velocity refresh performed!"
-                            AMREX_D_TERM(<< " | u-refresh err: " << refresh_err_max_norm[0],
-                                        << " | v-refresh err: " << refresh_err_max_norm[1],
-                                        << " | w-refresh err: " << refresh_err_max_norm[2]) << "\n";
+        printRefreshError("Velocity refresh performed!");
     }
+}
+
+void DomainManager::printRefreshError(const std::string& label)
+{
+    for (int idim = 0; idim < AMREX_SPACEDIM; ++idim)
+    {
+        refresh_err_max_norm[idim] = vel_refresh_err[idim].norm0(0, 0, false);
+    }
+
+    amrex::Print() << label
+                        AMREX_D_TERM(<< " | u-refresh err: " << refresh_err_max_norm[0],
+                                    << " | v-refresh err: " << refresh_err_max_norm[1],
+                                    << " | w-refresh err: " << refresh_err_max_norm[2]) << "\n";
 }

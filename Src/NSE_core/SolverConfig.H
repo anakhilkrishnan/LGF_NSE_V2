@@ -53,6 +53,11 @@ struct SolverConfig
     amrex::Real interface_reinit_drift = 0.0; // ... or when ||grad psi| - 1| next to the interface exceeds this (0: off)
     int interface_reinit_degree = 3;          // its interpolant: 3 (tricubic, 4^3 cells) or 5 (triquintic, 6^3)
 
+    // static immersed bodies, the active case in ImmersedBodies.H, felt through the projection
+    // (BodyProjection.H); interface.* inputs tune its sharp-interface solve (SharpInterfaceConfig.H)
+    bool immersed_body = false;
+    std::string immersed_body_bc = "no_penetration";   // no_penetration or zero_gradient
+
     void readInputs()
     {
         amrex::ParmParse pp;
@@ -100,6 +105,14 @@ struct SolverConfig
                 "inputs: interface_reinit_degree must be 3 or 5");
         }
 
+        pp.query("immersed_body", immersed_body);
+        if (immersed_body)
+        {
+            pp.query("immersed_body_bc", immersed_body_bc);
+            AMREX_ALWAYS_ASSERT_WITH_MESSAGE(immersed_body_bc == "no_penetration" || immersed_body_bc == "zero_gradient",
+                "inputs: immersed_body_bc must be no_penetration or zero_gradient");
+        }
+
         // refine_ratio related checks
         AMREX_ALWAYS_ASSERT_WITH_MESSAGE(refine_ratio >= 1, "refine_ratio < 1");
 
@@ -133,6 +146,11 @@ struct SolverConfig
             amrex::Print() << "Interface tracking: " << interface_scheme << " | psi_far " << interface_psi_far
                            << " | reinit every " << interface_reinit_int << " steps (0: off), drift trigger "
                            << interface_reinit_drift << " (0: off), degree " << interface_reinit_degree << "\n";
+        }
+        if (immersed_body)
+        {
+            amrex::Print() << "Immersed bodies: the active case in ImmersedBodies.H | wall condition of the projection "
+                           << immersed_body_bc << "\n";
         }
     }
 };

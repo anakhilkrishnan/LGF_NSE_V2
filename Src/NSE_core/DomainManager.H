@@ -14,6 +14,7 @@
 #include <AMReX_GpuContainers.H>
 
 #include <limits>
+#include <string>
 #include <vector>
 
 #include <Prolongation.H>
@@ -55,6 +56,10 @@ class DomainManager
         amrex::RealVect dom_lo, dom_hi;
         amrex::Real supp_tag_eps;
 
+        // a region the support always covers, in physical coordinates (the immersed bodies)
+        bool is_region_kept = false;
+        amrex::RealBox kept_region;
+
         // supporting functions
         void growBoxArr(amrex::BoxArray& tag_ba, amrex::IntVect nBuff, amrex::IntVect max_grid_size_req);
         void updateGeomBaDm(const amrex::BoxArray& new_ba);
@@ -63,6 +68,7 @@ class DomainManager
     public:
         // public scratch variables
         bool did_snug_domain_change;
+        bool did_refresh_velocity = false;   // set by checkAndRefreshVelocity()
         amrex::Array<amrex::Real, AMREX_SPACEDIM> refresh_err_max_norm;
 
         // getter functions
@@ -78,6 +84,14 @@ class DomainManager
         const amrex::Array<amrex::MultiFab, N_VORT>& getPsi() const { return psi; }
 
         const amrex::MultiFab& getVelRefreshErrComp(int idim) const { return vel_refresh_err[idim]; }
+        amrex::Array<amrex::MultiFab, AMREX_SPACEDIM>& getVelRefreshErr() { return vel_refresh_err; }
+
+        // the boxes over region stay in the support whatever the flow does (immersed bodies);
+        // call before initializeSnugDomain()
+        void keepInSupport(const amrex::RealBox& region) { kept_region = region; is_region_kept = true; }
+
+        // the max norm of the refresh error, per component, printed after label
+        void printRefreshError(const std::string& label);
 
         // primary functionality
         DomainManager(const SolverConfig& config);

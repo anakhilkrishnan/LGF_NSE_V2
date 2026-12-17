@@ -293,6 +293,8 @@ void IOManager::writePlot(PlotKind kind, int step, amrex::Real time,
     if (with_pres) { varnames_cc.push_back("pressure"); }
     const int n_psi = tracker ? tracker->getNInterface() : 0;
     for (int n = 0; n < n_psi; ++n) { varnames_cc.push_back("psi_" + std::to_string(n)); }
+    const bool with_bodies = sol_cfg.immersed_body;
+    if (with_bodies) { varnames_cc.push_back("body_psi"); }
     if (dense)
     {
         varnames_cc.push_back("divU");
@@ -320,6 +322,36 @@ void IOManager::writePlot(PlotKind kind, int step, amrex::Real time,
 
     // psi is on the same grid as the state at every plot call (it moves in the same step)
     if (n_psi > 0) { cc_full.ParallelCopy(tracker->getPsi(), 0, c, n_psi, 0, 0); c += n_psi; }
+
+    // the immersed bodies' level set, the max over the bodies: > 0 inside one (ImmersedBodies.H),
+    // for masking them out (VisIt: Threshold body_psi < 0)
+    if (with_bodies)
+    {
+        const auto problo = geom.ProbLoArray();
+        const auto dx = geom.CellSizeArray();
+        const int comp = c;
+
+        LGF_NSE_OMP_MFITER
+        for (amrex::MFIter mfi(cc_full, amrex::TilingIfNotGPU()); mfi.isValid(); ++mfi)
+        {
+            const amrex::Box& bx = mfi.tilebox();
+            auto const& out = cc_full.array(mfi);
+            amrex::ParallelFor(bx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+            {
+                const amrex::Real x = problo[0] + (i + 0.5) * dx[0];
+                const amrex::Real y = problo[1] + (j + 0.5) * dx[1];
+#if AMREX_SPACEDIM == 3
+                const amrex::Real z = problo[2] + (k + 0.5) * dx[2];
+#else
+                const amrex::Real z = 0.0;
+#endif
+                amrex::Real psi = immersedBodyLevelSet(0, x, y, z);
+                for (int body = 1; body < N_IMMERSED_BODIES; ++body) { psi = amrex::max(psi, immersedBodyLevelSet(body, x, y, z)); }
+                out(i, j, k, comp) = psi;
+            });
+        }
+        ++c;
+    }
 
     if (dense)
     {

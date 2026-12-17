@@ -23,6 +23,7 @@
 #include <FlowField.H>
 #include <ProjectionWorkspace.H>
 #include <InterfaceTracker.H>
+#include <ImmersedBodies.H>
 
 
 // free function for averaging cell to node

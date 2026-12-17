@@ -18,6 +18,16 @@ int main(int argc, char* argv[])
     return 0;
 }
 
+// appends the immersed-body diagnostics to the per-step status line: the GMRES iterations of the
+// step's pressure solves and the flow through the body surfaces, n . (u + u_inf) at the crossings
+void printBodyStatus(const SolverConfig& config, const ProjectionWorkspace& workspace)
+{
+    if (!config.immersed_body) { return; }
+    amrex::Print() << " | body_gmres: " << workspace.body_gmres_iterations
+                   << " | body_un_max: " << workspace.body_wall_flow.max
+                   << " | body_un_rms: " << workspace.body_wall_flow.rms;
+}
+
 // ends the per-step status line: appends the CFL number of the psi transport when
 // tracking, and warns when it nears the stability limit of the upwind scheme with
 // this three-stage tableau (about 1.4 for the linear fifth-order stencil)
@@ -46,6 +56,9 @@ void extendedMain()
     sol_cfg.readInputs();
 
     DomainManager dmgr(sol_cfg);
+
+    // immersed bodies are felt through the projection, so their boxes must always be in the grid
+    if (sol_cfg.immersed_body) { dmgr.keepInSupport(immersedBodiesBoundingBox()); }
     
     // creating io config object and reading inputs
     IOConfig io_cfg;
@@ -115,14 +128,18 @@ void extendedMain()
             dmgr.refineVelField(state_n, chk_state, transfer_ratio, *workspace.lgf_poisson_solver);
         }
 
+        // the bodies' potential flow, which a refined restart rebuilds without
+        workspace.projectOntoBodies(state_n, time_keeper);
+
         // initialize pressure fields
         workspace.initializePresField(state_n, dmgr.getSuppBoxArr(), time_keeper);
         state_n.setBoundary();
 
         workspace.divU_max_norm = 0.0;
-        workspace.divU_at_end_max_norm = computeDivUMaxNorm(state_n);
+        const amrex::MultiFab* body_mask = workspace.body_projection ? &workspace.body_projection->fluidMask() : nullptr;
+        workspace.divU_at_end_max_norm = computeDivUMaxNorm(state_n, nullptr, body_mask);
         const amrex::BoxArray restart_supp_ba = dmgr.getSuppBoxArr(); // initialized to send as pointer to computeDivUMaxNorm
-        workspace.divU_at_end_max_norm_support = computeDivUMaxNorm(state_n, &restart_supp_ba);
+        workspace.divU_at_end_max_norm_support = computeDivUMaxNorm(state_n, &restart_supp_ba, body_mask);
 
         // psi from the checkpoint (transfer ratio 1 guaranteed above)
         if (tracker) { io.readChkInterface(chk, *tracker); }
@@ -132,8 +149,10 @@ void extendedMain()
         time_keeper = sol_cfg.t_start;
         step_keeper = 0;
 
-        // populate initial conditions
+        // populate initial conditions: the velocity of the initial vorticity, then the immersed
+        // bodies' potential flow on top (Biot-Savart knows nothing of them)
         dmgr.initializeVelField(state_n, *workspace.lgf_poisson_solver);
+        workspace.projectOntoBodies(state_n, time_keeper);
         
         // populating pressure based on divergence of Navier-Stokes at initial conditions
         workspace.initializePresField(state_n, dmgr.getSuppBoxArr(), time_keeper);
@@ -169,6 +188,7 @@ void extendedMain()
                     << " | WallTime: " << (init_duration) << "s | divU_star_max: " << workspace.divU_max_norm 
                     << " | divU_max: " << workspace.divU_at_end_max_norm
                     << " | divU_max_support: " << workspace.divU_at_end_max_norm_support;
+    printBodyStatus(sol_cfg, workspace);
     printInterfaceCFL(tracker.get(), state_n, time_keeper, dt_master);
 
     // check if max_steps is to be used or not
@@ -213,6 +233,14 @@ void extendedMain()
         }
 
         dmgr.checkAndRefreshVelocity(state_n, *workspace.lgf_poisson_solver, step_keeper);
+
+        // a refresh rebuilds u from the vorticity alone: put the immersed bodies back, and take the
+        // same correction off the refresh error so that it still measures the refresh
+        if (dmgr.did_refresh_velocity && sol_cfg.immersed_body)
+        {
+            workspace.projectOntoBodies(state_n, time_keeper, &dmgr.getVelRefreshErr());
+            dmgr.printRefreshError("  with the immersed bodies put back:");
+        }
 
         if (regrid_plots) { io.writePlot(PlotKind::RegridPost, step_keeper, time_keeper, state_n, dmgr, tracker.get()); }
 
@@ -259,6 +287,7 @@ void extendedMain()
                         << " | WallTime: " << (step_duration) << "s | divU_star_max: " << workspace.divU_max_norm 
                         << " | divU_max: " << workspace.divU_at_end_max_norm
                         << " | divU_max_support: " << workspace.divU_at_end_max_norm_support;
+        printBodyStatus(sol_cfg, workspace);
         printInterfaceCFL(tracker.get(), state_n, time_keeper, dt_master);
     }
 

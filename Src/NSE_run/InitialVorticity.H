@@ -406,6 +406,46 @@ amrex::Real decayingVortexVorticity (int comp, amrex::Real x, amrex::Real y, amr
 #endif
 
 // ---------------------------------------------------------------------------
+// 2D vortex dipole meeting a circular cylinder: two Gaussian vortices of opposite sign, b above
+// and below the x axis, travelling in +x at about Gamma / (4 pi b) (Gamma > 0 on top) towards a
+// cylinder of radius b centred on the axis. dipole_cylinder is the single source of the
+// geometry: ImmersedBodies.H places the cylinder from it. The body is felt only through the
+// projection (BodyProjection.H), so this is the case that exercises it.
+// ---------------------------------------------------------------------------
+namespace dipole_cylinder
+{
+    constexpr amrex::Real Gamma       = 1.0;    // circulation of each vortex; Re = Gamma / nu comes from invRe
+    constexpr amrex::Real b           = 0.5;    // half-separation of the vortices
+    constexpr amrex::Real delta       = 0.1;    // core radius, exp(-r^2/delta^2) convention (delta / b = 0.2)
+    constexpr amrex::Real x0          = -1.5;   // initial dipole centre: 2b upstream of the cylinder's surface
+    constexpr amrex::Real cutoff      = 6.0;    // omega = 0 beyond cutoff*delta from a core (exp(-36) ~ 2e-16)
+    constexpr amrex::Real body_x      = 0.0;    // cylinder centre
+    constexpr amrex::Real body_y      = 0.0;
+    constexpr amrex::Real body_radius = b;      // cylinder radius: the dipole's half-separation
+}
+
+// one Gaussian vortex, omega_z = Gamma / (pi delta^2) exp(-s^2 / delta^2), s = distance to (xc, yc)
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+amrex::Real gaussianVortex2D (amrex::Real x, amrex::Real y, amrex::Real xc, amrex::Real yc,
+                              amrex::Real Gamma, amrex::Real delta, amrex::Real cutoff) noexcept
+{
+    const amrex::Real s2 = (x - xc)*(x - xc) + (y - yc)*(y - yc);
+    if (cutoff > 0.0 && s2 > cutoff * cutoff * delta * delta) { return 0.0; }
+    return Gamma / (amrex::Math::pi<amrex::Real>() * delta * delta) * std::exp(-s2 / (delta * delta));
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+amrex::Real dipoleCylinderVorticity (int comp, amrex::Real x, amrex::Real y, amrex::Real z) noexcept
+{
+    using namespace dipole_cylinder;
+    amrex::ignore_unused(z);
+    if (comp != 2) { return 0.0; }
+
+    return gaussianVortex2D(x, y, x0,  b,  Gamma, delta, cutoff)       // top: counter-clockwise
+         + gaussianVortex2D(x, y, x0, -b, -Gamma, delta, cutoff);      // bottom: clockwise
+}
+
+// ---------------------------------------------------------------------------
 // Initial vorticity omega_0(x, y, z). Every case follows the same contract:
 //   comp    : physical direction of the component (0 = x, 1 = y, 2 = z)
 //   x, y, z : physical coordinates (the 2D build passes z = 0 and only asks for comp = 2)
@@ -414,18 +454,22 @@ amrex::Real decayingVortexVorticity (int comp, amrex::Real x, amrex::Real y, amr
 // Ring cases are built from ringVorticity(); parameters live inside each case, edit them there.
 // ---------------------------------------------------------------------------
 
-// The active case. The pipeline only ever calls this function.
+// The active case, one per dimension. The pipeline only ever calls this function.
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 amrex::Real initialVorticity (int comp, amrex::Real x, amrex::Real y, amrex::Real z) noexcept
 {
+#if AMREX_SPACEDIM == 2
+    // return decayingVortexVorticity(comp, x, y, z);
+    return dipoleCylinderVorticity(comp, x, y, z);
+#else
     // return vortexRingVorticity(comp, x, y, z);
     // return archerRingVorticity(comp, x, y, z);
     // return collidingRingsVorticity(comp, x, y, z);
     // return collidingRingsWithWallImageVorticity(comp, x, y, z);
-    // return decayingVortexVorticity(comp, x, y, z);
     // return threeRingTriangleVorticity(comp, x, y, z);
     // return yuCollisionVorticity(comp, x, y, z);
     return yuCollisionFarVorticity(comp, x, y, z);
+#endif
 }
 
 #endif
