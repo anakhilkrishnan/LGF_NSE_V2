@@ -1,3 +1,44 @@
+# Immersed bodies in the projection: a 2D dipole-cylinder test
+
+December 2026, branch `feat/nse-body-projection` (from `feat/sharp-interface`), written by Claude.
+Static bodies are felt by the flow through the pressure projection only; the velocity prediction
+is unchanged. See the README section "Immersed bodies in the NSE solve".
+
+- **`BodyProjection`** (`NSE_core`): with `immersed_body = true`, every IF-HERK stage solves
+  `L_C dhat = D r` as the exterior problem of `LGF_sharp_int`, with `immersed_body_bc =
+  no_penetration` (d dhat/dn = n . (r + u_inf), a slip wall; the default) or `zero_gradient`.
+  It also puts the bodies back into a velocity refreshed from the vorticity, at the start, after
+  a restart and after every refresh (`ProjectionWorkspace::projectOntoBodies()`).
+- **An idempotent projection.** The faces across a surface get the arm's exterior jump correction
+  (`SharpInterfacePoisson::correctFaceGradient()`), and the Neumann rows measure d dhat/dn as the
+  wall data measures n . u: corrected face gradient, averaged to cell centres, traced one-sided,
+  dotted with n (`setNeumannVelocityRows()`). With the plain rows (the slope of the trace along
+  the arm) a second projection still took something off, IF-HERK's registers amplified it about
+  2.5 times a step whatever dt, and the test blew up in a dozen steps.
+- **Sharp solve, opt-in additions**: wall data given per crossing (`setBoundaryDataAtCrossings()`),
+  GMRES warm start (`setWarmStart()`, `setInitialDensity()`), `LGFVolumeSolver::regridOnto()`.
+  The bench's cases are unchanged.
+- **Tried and dropped**: projecting the fictitious interior too (the source kept inside the
+  bodies), which grew faster; and masking the vorticity of the nodes next to a surface out of the
+  convective term, which doubled the flow through the wall once the rows were consistent.
+- **Case `dipole_cylinder`** (`InitialVorticity.H`, the active 2D case; `ImmersedBodies.H`;
+  `Utils/inputs_2d_dipole_cylinder`). The domain manager keeps the bodies' boxes in the support
+  (`keepInSupport()`). Status line: `body_gmres`, `body_un_max`, `body_un_rms`; plotfiles:
+  `body_psi`. The divergence diagnostics skip the cells inside the bodies.
+- **What holds on the wall.** The rows are tested against the markers, and there are about twice
+  as many crossings: a pattern on the crossing scale is not seen, and the viscous term (which acts
+  across the surface) feeds it at a rate proportional to invRe. Coarse run (h = 0.02, dt = 0.008):
+  stable to t = 20, GMRES 55 to 61 iterations a step (three solves); max flow through the wall
+  near 0.09 before the dipole arrives, 0.57 at its peak (t = 5.8); rms 0.009 at t = 1.6 against
+  0.05 to 0.08 with `zero_gradient`.
+- **Vorticity shed by the slip wall.** The jump of u across the surface is a vortex sheet on the
+  surface's nodes; the projection keeps it, and the viscous and convective terms carry it into
+  the fluid. Each sign's circulation in the fluid grows from 1.0 to 1.7 by t = 10 (1.0 without
+  the body), so the slip wall sheds like a no-slip wall, at a rate set by the numerics. The next
+  step is jump corrections in the viscous and convective terms.
+- **Checks.** 2D: the sharp-interface bench passes 8 of 8; `immersed_body = false` runs as before.
+  3D: `nserun` and `lgfpoisson` build.
+
 # Perturbed-sphere cluster: a demonstration case for the sharp-interface solve
 
 December 2026, branch `feat/perturbed-cluster` (from `feat/sharp-interface`), written by Claude.
