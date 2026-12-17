@@ -1,6 +1,7 @@
 #ifndef SHARPINTERFACEPOISSON_H_
 #define SHARPINTERFACEPOISSON_H_
 
+#include <AMReX_Array.H>
 #include <AMReX_GpuContainers.H>
 #include <AMReX_GpuLaunch.H>
 #include <AMReX_Math.H>
@@ -65,6 +66,8 @@ class SharpInterfacePoisson
         bool has_neumann = false;
         bool is_constant_unknown = false;
         bool is_boundary_data_set = false;
+        bool is_warm_start = false;
+        bool is_neumann_velocity = false;
         amrex::Real far_field_charge = 0.0;
         amrex::Real far_field_constant = 0.0;
 
@@ -83,6 +86,14 @@ class SharpInterfacePoisson
         amrex::MultiFab volume_source;      // one ghost cell
         amrex::MultiFab volume_field;       // SHARP_TRACE_GHOST ghost cells
         amrex::BoxArray source_ba;          // boxes holding f~ or a correction, for the current solve
+
+        // work space of the velocity rows (setNeumannVelocityRows())
+        amrex::Array<amrex::MultiFab, AMREX_SPACEDIM> face_gradient;
+        amrex::MultiFab cell_gradient;                            // AMREX_SPACEDIM components
+        amrex::MultiFab gradient_component;                       // one of them
+        amrex::Gpu::DeviceVector<amrex::Real> component_trace;    // per crossing
+        amrex::Gpu::DeviceVector<amrex::Real> normal_gradient;    // per crossing
+        amrex::Gpu::DeviceVector<amrex::Real> arm_correction;     // per crossing, at the exterior end
 
         // GMRES's row scale of each marker's Galerkin row (computeRowScale()), on the device
         amrex::Gpu::DeviceVector<amrex::Real> row_scale;
@@ -108,6 +119,26 @@ class SharpInterfacePoisson
         // position (AMREX_SPACEDIM coordinates) and the interface
         template <typename F>
         void setBoundaryData(F const& data);
+
+        // g or h at every crossing given directly, nCrossing() values on the device in the order of
+        // the geometry's crossings: for data read off a field (a velocity's normal component)
+        void setBoundaryDataAtCrossings(const amrex::Gpu::DeviceVector<amrex::Real>& value);
+
+        // warm start, off by default: GMRES starts from the last solve's sigma (or the one given to
+        // setInitialDensity()) and stops at gmres_tol relative to the right-hand side instead of to
+        // its own first residual. For a sequence of solves on one geometry whose sigma changes little
+        // from one to the next, like the stages of a time step
+        void setWarmStart(bool is_on) { is_warm_start = is_on; }
+        void setInitialDensity(const amrex::Vector<amrex::Real>& sigma_marker);
+
+        // Neumann rows that read n . grad phi as a staggered-grid projection reads its velocity, off
+        // by default: the face gradient of phi with the faces across an interface corrected
+        // (correctFaceGradient()), averaged to cell centres, each component traced from the
+        // exterior, dotted with n. A projection that measures its wall velocity the same way
+        // (BodyProjection.H) is then exactly idempotent. The plain rows (the trace's slope along the
+        // arm) agree with that to O(h) only, and a time integrator that re-projects at every stage
+        // turns the difference into a crossing-scale mode that grows
+        void setNeumannVelocityRows(bool is_on);
 
         // the 2D far field: the total charge Q when c is unknown (a Dirichlet interface), the
         // constant c when it is not (Neumann interfaces only); ignored without a free constant
@@ -170,6 +201,18 @@ class SharpInterfacePoisson
 
         // dphi/dn on the exterior side at every crossing of the field u, into normal_derivative
         void computeNormalDerivative(const amrex::MultiFab& u);
+
+        // grad holds G phi on the faces, for the phi of the last buildVolumeSource() (sigma when
+        // is_with_density, [f] when is_with_source; after solve(): its answer, both true). Each face
+        // whose arm crosses an interface loses h times the arm's correction at its exterior end
+        // (gains it when the exterior node is the arm's high end): L_h phi there holds h^2 times
+        // that correction from the arm, so D of the corrected gradient is f on every exterior node,
+        // next to an interface too, as if there were none. Faces shared by two boxes are corrected
+        // in both
+        void correctFaceGradient(amrex::Array<amrex::MultiFab, AMREX_SPACEDIM>& grad, bool is_with_density, bool is_with_source);
+
+        // the Neumann rows as velocity rows (setNeumannVelocityRows()) of phi, into row_value
+        void assembleVelocityRows(const amrex::MultiFab& phi, bool is_with_density, bool is_with_source);
 };
 
 // the operator amrex::GMRES works with: SharpInterfacePoisson's, unpreconditioned

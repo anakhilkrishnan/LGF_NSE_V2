@@ -12,6 +12,13 @@ LGFVolumeSolver::LGFVolumeSolver(std::unique_ptr<LGFPoissonSolver> lgf_solver_in
     AMREX_ALWAYS_ASSERT_WITH_MESSAGE(lgf_solver != nullptr, "LGFVolumeSolver: no LGF solver given");
 }
 
+void LGFVolumeSolver::regridOnto(const amrex::Geometry& new_geom, const amrex::BoxArray& new_ba,
+                                 const amrex::DistributionMapping& new_dm)
+{
+    lgf_solver->regridOnto(new_geom, new_ba, new_dm);
+    geom = new_geom;
+}
+
 amrex::Real LGFVolumeSolver::farFieldOffset(amrex::Real h)
 {
 #if (AMREX_SPACEDIM == 2)

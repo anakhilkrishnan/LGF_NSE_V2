@@ -66,6 +66,9 @@ class LGFVolumeSolver : public VolumeSolver
 
         LGFVolumeSolver(std::unique_ptr<LGFPoissonSolver> lgf_solver_in, const amrex::Geometry& geom_in);
 
+        // onto a new layout of the same lattice (the LGF solver keeps what it can)
+        void regridOnto(const amrex::Geometry& new_geom, const amrex::BoxArray& new_ba, const amrex::DistributionMapping& new_dm);
+
         void solve(const amrex::MultiFab& source, amrex::MultiFab& target, const amrex::BoxArray& support_ba,
                    bool is_homogeneous) override;
 

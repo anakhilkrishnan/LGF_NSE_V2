@@ -2,6 +2,7 @@
 #include <AMReX_GMRES.H>
 #include <AMReX_GpuAtomic.H>
 #include <AMReX_GpuContainers.H>
+#include <AMReX_MultiFabUtil.H>
 #include <AMReX_Print.H>
 
 #include <cmath>
@@ -55,6 +56,36 @@ void SharpInterfacePoisson::setFarField(amrex::Real charge, amrex::Real constant
 {
     far_field_charge = charge;
     far_field_constant = constant;
+}
+
+void SharpInterfacePoisson::setBoundaryDataAtCrossings(const amrex::Gpu::DeviceVector<amrex::Real>& value)
+{
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(static_cast<int>(value.size()) == geometry.nCrossing(),
+        "SharpInterfacePoisson::setBoundaryDataAtCrossings(): one value per crossing");
+
+    const CrossingPoint* crossings = geometry.deviceCrossings();
+    const int* types = d_boundary_types.dataPtr();
+    const amrex::Real* in = value.dataPtr();
+    amrex::Real* out = boundary_data.dataPtr();
+    constexpr int neumann = static_cast<int>(BoundaryType::neumann);
+
+    amrex::ParallelFor(geometry.nCrossing(), [=] AMREX_GPU_DEVICE (int a) noexcept
+    {
+        const CrossingPoint& cp = crossings[a];
+        out[a] = (types[cp.interface_id] == neumann) ? amrex::Math::abs(cp.normal[cp.dir]) * in[a] : in[a];
+    });
+    amrex::Gpu::streamSynchronize();
+
+    is_boundary_data_set = true;
+}
+
+void SharpInterfacePoisson::setInitialDensity(const amrex::Vector<amrex::Real>& sigma_marker)
+{
+    AMREX_ALWAYS_ASSERT_WITH_MESSAGE(static_cast<int>(sigma_marker.size()) == geometry.nMarker(),
+        "SharpInterfacePoisson::setInitialDensity(): one value per marker");
+
+    unknowns = InterfaceVector(nUnknown());
+    amrex::Gpu::copy(amrex::Gpu::hostToDevice, sigma_marker.begin(), sigma_marker.end(), unknowns.deviceVector().begin());
 }
 
 amrex::Vector<amrex::Real> SharpInterfacePoisson::densityAtMarkers() const
@@ -237,6 +268,138 @@ void SharpInterfacePoisson::computeNormalDerivative(const amrex::MultiFab& u)
     amrex::Gpu::copy(amrex::Gpu::deviceToHost, row_value.begin(), row_value.end(), normal_derivative.begin());
 }
 
+void SharpInterfacePoisson::setNeumannVelocityRows(bool is_on)
+{
+    is_neumann_velocity = is_on;
+    if (!is_on) { return; }
+
+    const amrex::BoxArray& ba = geometry.getBoxArray();
+    const amrex::DistributionMapping& dm = geometry.getDistributionMap();
+    for (int d = 0; d < AMREX_SPACEDIM; ++d)
+    {
+        face_gradient[d].define(amrex::convert(ba, amrex::IntVect::TheDimensionVector(d)), dm, 1, 0);
+        face_gradient[d].setVal(0.0);
+    }
+    cell_gradient.define(ba, dm, AMREX_SPACEDIM, SHARP_TRACE_GHOST);
+    gradient_component.define(ba, dm, 1, SHARP_TRACE_GHOST);
+    cell_gradient.setVal(0.0);
+    gradient_component.setVal(0.0);
+
+    const int n_crossing = geometry.nCrossing();
+    component_trace.resize(n_crossing, 0.0);
+    normal_gradient.resize(n_crossing, 0.0);
+    arm_correction.resize(n_crossing, 0.0);
+}
+
+void SharpInterfacePoisson::correctFaceGradient(amrex::Array<amrex::MultiFab, AMREX_SPACEDIM>& grad,
+                                                bool is_with_density, bool is_with_source)
+{
+    BL_PROFILE("SharpInterfacePoisson::correctFaceGradient()");
+
+    // the correction at the exterior end of every arm, from what the last buildVolumeSource() used
+    const int n_crossing = geometry.nCrossing();
+    arm_correction.resize(n_crossing);
+    const CrossingPoint* crossings = geometry.deviceCrossings();
+    const amrex::Real* sigma = sigma_crossing.dataPtr();
+    const amrex::Real* slope = sigma_slope.dataPtr();
+    const amrex::Real* jump = f_jump.dataPtr();
+    const amrex::Real h = geometry.cellSize();
+    amrex::Real* correction = arm_correction.dataPtr();
+
+    amrex::ParallelFor(n_crossing, [=] AMREX_GPU_DEVICE (int a) noexcept
+    {
+        const CrossingPoint& cp = crossings[a];
+        amrex::Real sigma_a = 0.0;
+        amrex::Real slope_a[SHARP_N_TANGENT] = {};
+        if (is_with_density)
+        {
+            sigma_a = sigma[a];
+            for (int t = 0; t < SHARP_N_TANGENT; ++t) { slope_a[t] = slope[t * n_crossing + a]; }
+        }
+        const amrex::Real jump_a = is_with_source ? jump[a] : 0.0;
+
+        amrex::Real s_low = 0.0, s_high = 0.0;
+        armCorrection(cp, h, sigma_a, slope_a, jump_a, s_low, s_high);
+        correction[a] = (cp.is_exterior_high == 1) ? s_high : s_low;
+    });
+
+    // L_h = D G: the face of an arm is the high face of its low node and the low face of its high
+    // node, so h s_ext comes off it when the exterior node is the low end, and on when the high
+    for (int d = 0; d < AMREX_SPACEDIM; ++d)
+    {
+        for (amrex::MFIter mfi(grad[d]); mfi.isValid(); ++mfi)
+        {
+            const amrex::Box face_box = mfi.validbox();
+            auto const& g = grad[d].array(mfi);
+
+            amrex::ParallelFor(n_crossing, [=] AMREX_GPU_DEVICE (int a) noexcept
+            {
+                const CrossingPoint& cp = crossings[a];
+                if (cp.dir != d) { return; }
+                const amrex::IntVect face = cp.low_node + amrex::IntVect::TheDimensionVector(d);
+                if (!face_box.contains(face)) { return; }
+                g(face) += (cp.is_exterior_high == 1) ? h * correction[a] : -h * correction[a];
+            });
+        }
+    }
+    amrex::Gpu::streamSynchronize();
+}
+
+void SharpInterfacePoisson::assembleVelocityRows(const amrex::MultiFab& phi, bool is_with_density, bool is_with_source)
+{
+    BL_PROFILE("SharpInterfacePoisson::assembleVelocityRows()");
+
+    // G phi on the faces (phi carries SHARP_TRACE_GHOST filled ghost cells), corrected across the
+    // interfaces
+    const auto invdx = geometry.getGeom().InvCellSizeArray();
+    for (int d = 0; d < AMREX_SPACEDIM; ++d)
+    {
+        const amrex::IntVect e_d = amrex::IntVect::TheDimensionVector(d);
+        const amrex::Real inv_h = invdx[d];
+        for (amrex::MFIter mfi(face_gradient[d], amrex::TilingIfNotGPU()); mfi.isValid(); ++mfi)
+        {
+            const amrex::Box& bx = mfi.tilebox();
+            auto const& g = face_gradient[d].array(mfi);
+            auto const& p = phi.const_array(mfi);
+            amrex::ParallelFor(bx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+            {
+                const amrex::IntVect iv(AMREX_D_DECL(i, j, k));
+                g(iv) = (p(iv) - p(iv - e_d)) * inv_h;
+            });
+        }
+    }
+    correctFaceGradient(face_gradient, is_with_density, is_with_source);
+
+    // averaged to cell centres and read at the crossings like a velocity: n . (each component's trace)
+    amrex::Array<const amrex::MultiFab*, AMREX_SPACEDIM> faces;
+    for (int d = 0; d < AMREX_SPACEDIM; ++d) { faces[d] = &face_gradient[d]; }
+    amrex::average_face_to_cellcenter(cell_gradient, 0, faces);
+    cell_gradient.FillBoundary(geometry.getGeom().periodicity());
+
+    const int n_crossing = geometry.nCrossing();
+    const CrossingPoint* crossings = geometry.deviceCrossings();
+    amrex::Real* normal = normal_gradient.dataPtr();
+    amrex::ParallelFor(n_crossing, [=] AMREX_GPU_DEVICE (int a) noexcept { normal[a] = 0.0; });
+    for (int d = 0; d < AMREX_SPACEDIM; ++d)
+    {
+        amrex::MultiFab::Copy(gradient_component, cell_gradient, d, 0, 1, SHARP_TRACE_GHOST);
+        extractTraces(gradient_component, component_trace, nullptr);
+        const amrex::Real* trace = component_trace.dataPtr();
+        amrex::ParallelFor(n_crossing, [=] AMREX_GPU_DEVICE (int a) noexcept { normal[a] += crossings[a].normal[d] * trace[a]; });
+    }
+
+    // the Neumann rows, sign-weighted like the plain ones: sgn(n_d) n_d dphi/dn = |n_d| dphi/dn
+    const int* types = d_boundary_types.dataPtr();
+    amrex::Real* rows = row_value.dataPtr();
+    constexpr int neumann = static_cast<int>(BoundaryType::neumann);
+    amrex::ParallelFor(n_crossing, [=] AMREX_GPU_DEVICE (int a) noexcept
+    {
+        const CrossingPoint& cp = crossings[a];
+        if (types[cp.interface_id] == neumann) { rows[a] = amrex::Math::abs(cp.normal[cp.dir]) * normal[a]; }
+    });
+    amrex::Gpu::streamSynchronize();
+}
+
 void SharpInterfacePoisson::applyOperator(const InterfaceVector& x, InterfaceVector& y)
 {
     applyGalerkinOperator(x, y);
@@ -306,6 +469,7 @@ void SharpInterfacePoisson::applyGalerkinOperator(const InterfaceVector& x, Inte
     volume_solver.solve(volume_source, volume_field, geometry.correctionBoxArray(), true);
     extractTraces(volume_field, trace_value, &trace_slope);
     assembleRows(is_constant_unknown ? x.data() + geometry.nMarker() : nullptr);
+    if (is_neumann_velocity) { assembleVelocityRows(volume_field, true, false); }
 
     geometry.crossingToMarker().apply(row_value.dataPtr(), y.data());
 
@@ -351,6 +515,7 @@ void SharpInterfacePoisson::solve(const amrex::MultiFab& source, amrex::MultiFab
     volume_solver.solve(volume_source, volume_field, source_ba, false);
     extractTraces(volume_field, trace_value, &trace_slope);
     assembleRows(nullptr);
+    if (is_neumann_velocity) { assembleVelocityRows(volume_field, false, true); }
 
     InterfaceVector rhs(nUnknown());
     {
@@ -377,8 +542,14 @@ void SharpInterfacePoisson::solve(const amrex::MultiFab& source, amrex::MultiFab
     gmres.setVerbose(config.gmres_verbose > 1 ? 2 : 0);
     gmres.define(density_operator);
 
-    unknowns = InterfaceVector(nUnknown());
-    gmres.solve(unknowns, rhs, config.gmres_tol, 0.0);
+    // a warm start keeps the last sigma as the first guess and asks for the accuracy a cold start
+    // would reach, gmres_tol times the right-hand side (a zero right-hand side has sigma = 0)
+    const amrex::Real rhs_norm = InterfaceVectorOperations::norm2(rhs);
+    const bool is_guess = is_warm_start && unknowns.size() == nUnknown() && rhs_norm > 0.0;
+    if (!is_guess) { unknowns = InterfaceVector(nUnknown()); }
+    gmres.setInitialGuessNonzero(is_guess);
+    if (is_warm_start) { gmres.solve(unknowns, rhs, 0.0, config.gmres_tol * rhs_norm); }
+    else               { gmres.solve(unknowns, rhs, config.gmres_tol, 0.0); }
     n_iteration = gmres.getNumIters();
     gmres_status = gmres.getStatus();
     initial_residual = gmres.getInitialResidualNorm();
