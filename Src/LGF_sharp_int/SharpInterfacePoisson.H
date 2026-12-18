@@ -95,6 +95,11 @@ class SharpInterfacePoisson
         amrex::Gpu::DeviceVector<amrex::Real> normal_gradient;    // per crossing
         amrex::Gpu::DeviceVector<amrex::Real> arm_correction;     // per crossing, at the exterior end
 
+        // interface.gradient_correction = cell: each interior node's shift to its ghost value
+        // (component 0) and the number of arms it ends (component 1); one ghost cell
+        amrex::MultiFab ghost_shift;
+        bool is_cell_correction = false;
+
         // GMRES's row scale of each marker's Galerkin row (computeRowScale()), on the device
         amrex::Gpu::DeviceVector<amrex::Real> row_scale;
         amrex::Vector<amrex::Real> interface_row_scale;
@@ -208,8 +213,15 @@ class SharpInterfacePoisson
         // (gains it when the exterior node is the arm's high end): L_h phi there holds h^2 times
         // that correction from the arm, so D of the corrected gradient is f on every exterior node,
         // next to an interface too, as if there were none. Faces shared by two boxes are corrected
-        // in both
+        // in both. That is interface.gradient_correction = face; with = cell the same shifts sit on
+        // the interior nodes, one per node (the mean over the arms it ends), and their gradient is
+        // added on every face, so that the correction has no curl (SharpInterfaceConfig.H)
         void correctFaceGradient(amrex::Array<amrex::MultiFab, AMREX_SPACEDIM>& grad, bool is_with_density, bool is_with_source);
+
+        // the cell form of the correction, from the arm corrections correctFaceGradient() has just
+        // computed: grad += G (ghost shift), the shift -h^2 s_ext of each arm on its interior node,
+        // averaged over the arms that end there. grad must be on the geometry's layout
+        void addGhostShiftGradient(amrex::Array<amrex::MultiFab, AMREX_SPACEDIM>& grad);
 
         // the Neumann rows as velocity rows (setNeumannVelocityRows()) of phi, into row_value
         void assembleVelocityRows(const amrex::MultiFab& phi, bool is_with_density, bool is_with_source);

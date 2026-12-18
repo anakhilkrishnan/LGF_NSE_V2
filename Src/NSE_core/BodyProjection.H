@@ -45,6 +45,11 @@
  * THE FACES ACROSS A SURFACE. On a face whose arm crosses a surface, the MAC difference of the
  * continued dhat mixes the slopes of both sides; it is corrected by the arm's exterior jump
  * correction (correctGradient()), so that D u = 0 on every exterior cell, next to a surface too.
+ * With interface.gradient_correction = face (the default) only the crossing face is corrected, and
+ * the corrected gradient has a curl: every projection writes a grid-scale sawtooth of vorticity
+ * on the nodes beside the surface, of size sigma / h. With = cell the correction is the gradient
+ * of one shift per interior node, which has no curl; D u then misses zero on the exterior cells
+ * beside a node that ends two arms. Body_Projection_Vorticity.md has the derivation and the tests.
  *
  * WHY THE NEUMANN ROWS ARE VELOCITY ROWS. IF-HERK projects at every stage and carries G dhat of
  * the earlier stages in its registers w^{i,i}, so the projection must be one: P^2 = P, a second
@@ -64,29 +69,31 @@
  * 0.57 as the dipole passes the cylinder. Refining does not shrink it (rms 0.021 and 0.023 at
  * t = 2.4 for h = 0.02 and 0.01).
  *
- * WHAT IS LEFT ON THE WALL NODES. Between the tangential velocity outside and the fictitious
- * velocity inside, u jumps across the surface: a vortex sheet, which the curl puts on the nodes of
- * the surface. The projection cannot remove it (it is what keeps the flow tangent), but nothing
- * keeps it bound either: H^i diffuses it into the fluid and the convective term carries it off.
- * The wall therefore sheds vorticity of both signs, as a no-slip wall would, at a rate set by the
- * numerics and the fictitious interior rather than by a wall condition. In the 2D test each
- * sign's circulation in the fluid grows from 1.0 to 1.7 (it stays 1.0 without the body). This is
- * not a discretization error that refines away: at t = 2.4 the vorticity shed into the fluid is
- * the same for h = 0.02 and 0.01, and the vorticity inside the body does not shrink. The scheme
- * converges to another problem, an impermeable surface coupled by viscosity to a fictitious
- * interior. Binding the sheet, or releasing it on purpose as the no-slip flux, needs the body in
- * the momentum equation (a surface force, or jump corrections in the viscous and convective
- * terms): the next step, not this one.
+ * WHAT IS LEFT ON THE WALL NODES. The body is felt as a source sheet: the normal velocity jumps
+ * across the surface, the tangential velocity does not, and the sheet carries no vorticity. With
+ * fluid on both sides and no tangential condition, potential flow is an exact solution, and this
+ * model makes no vorticity at the wall at all; with gradient_correction = cell the uniform stream
+ * past the cylinder keeps |omega| at round-off while time stepping. The vorticity seen at the wall
+ * with = face (the default) is the correction's curl, written at every projection and again at
+ * every refresh: in the 2D tests each sign's circulation grew from 1.0 to 1.7 in the dipole case
+ * and the uniform stream grew a wake, and neither refined away, because the sawtooth's
+ * circulation does not shrink with h. A wall that makes vorticity needs a tangential condition,
+ * the body in the momentum equation (a surface force, or jump corrections in the viscous and
+ * convective terms): the next step, not this one.
  *
  * WHAT IT DOES NOT DO, by design, for this first test:
- *   - the velocity prediction knows nothing of the bodies: no no-slip, and the vortex sheet above
- *     is shed as it pleases;
+ *   - the velocity prediction knows nothing of the bodies: no no-slip, so no vorticity is made
+ *     at the wall (above);
  *   - H^i acts across the surfaces, so the wall condition holds at the end of a step (H^s = I)
  *     and only approximately at the stages in between.
  *
  * The same solve puts the bodies back into a velocity refreshed from the vorticity (Biot-Savart
  * knows nothing of them): u -= G phi, with phi harmonic outside the bodies and d phi/dn =
  * n . (u + u_inf). Under zero_gradient that correction is zero, so projectVelocity() does nothing.
+ * The refresh keeps the vorticity and drops the potential flow (a source sheet has none), so this
+ * solve rebuilds the potential flow in full each time: with gradient_correction = face it writes
+ * the sawtooth again on top of the copy the vorticity already holds. body_refresh_check
+ * (main.cpp) measures that.
  *
  * The bodies are static, so the markers (sorted by their seed node) do not depend on the layout:
  * GMRES warm-starts from the last sigma, across regrids too.

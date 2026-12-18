@@ -50,6 +50,9 @@ SharpInterfacePoisson::SharpInterfacePoisson(const InterfaceGeometry& geometry_i
     f_tilde.define(ba, dm, 1, SHARP_TRACE_GHOST);
     volume_source.define(ba, dm, 1, 1);
     volume_field.define(ba, dm, 1, SHARP_TRACE_GHOST);
+
+    is_cell_correction = (geometry.getConfig().gradient_correction == "cell");
+    if (is_cell_correction) { ghost_shift.define(ba, dm, 2, 1); }
 }
 
 void SharpInterfacePoisson::setFarField(amrex::Real charge, amrex::Real constant)
@@ -323,6 +326,12 @@ void SharpInterfacePoisson::correctFaceGradient(amrex::Array<amrex::MultiFab, AM
         correction[a] = (cp.is_exterior_high == 1) ? s_high : s_low;
     });
 
+    if (is_cell_correction)
+    {
+        addGhostShiftGradient(grad);
+        return;
+    }
+
     // L_h = D G: the face of an arm is the high face of its low node and the low face of its high
     // node, so h s_ext comes off it when the exterior node is the low end, and on when the high
     for (int d = 0; d < AMREX_SPACEDIM; ++d)
@@ -339,6 +348,70 @@ void SharpInterfacePoisson::correctFaceGradient(amrex::Array<amrex::MultiFab, AM
                 const amrex::IntVect face = cp.low_node + amrex::IntVect::TheDimensionVector(d);
                 if (!face_box.contains(face)) { return; }
                 g(face) += (cp.is_exterior_high == 1) ? h * correction[a] : -h * correction[a];
+            });
+        }
+    }
+    amrex::Gpu::streamSynchronize();
+}
+
+void SharpInterfacePoisson::addGhostShiftGradient(amrex::Array<amrex::MultiFab, AMREX_SPACEDIM>& grad)
+{
+    BL_PROFILE("SharpInterfacePoisson::addGhostShiftGradient()");
+
+    // an arm's interior node moves to its ghost value, phi - h^2 s_ext: its crossing face then
+    // reads h s_ext more when the exterior node is the high end and less when the low, as the face
+    // correction does, and so does every other face of that node
+    const int n_crossing = geometry.nCrossing();
+    const CrossingPoint* crossings = geometry.deviceCrossings();
+    const amrex::Real* correction = arm_correction.dataPtr();
+    const amrex::Real h = geometry.cellSize();
+
+    ghost_shift.setVal(0.0);
+    for (amrex::MFIter mfi(ghost_shift); mfi.isValid(); ++mfi)
+    {
+        const amrex::Box cell_box = mfi.validbox();
+        auto const& shift = ghost_shift.array(mfi);
+        amrex::ParallelFor(n_crossing, [=] AMREX_GPU_DEVICE (int a) noexcept
+        {
+            const CrossingPoint& cp = crossings[a];
+            const amrex::IntVect interior = (cp.is_exterior_high == 1)
+                                          ? cp.low_node : cp.low_node + amrex::IntVect::TheDimensionVector(cp.dir);
+            if (!cell_box.contains(interior)) { return; }
+            amrex::Gpu::Atomic::AddNoRet(&shift(interior, 0), -h * h * correction[a]);
+            amrex::Gpu::Atomic::AddNoRet(&shift(interior, 1), amrex::Real(1.0));
+        });
+    }
+
+    // one value per node: the mean over the arms it ends
+    for (amrex::MFIter mfi(ghost_shift, amrex::TilingIfNotGPU()); mfi.isValid(); ++mfi)
+    {
+        const amrex::Box& bx = mfi.tilebox();
+        auto const& shift = ghost_shift.array(mfi);
+        amrex::ParallelFor(bx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+        {
+            if (shift(i, j, k, 1) > 1.0) { shift(i, j, k, 0) /= shift(i, j, k, 1); }
+        });
+    }
+    ghost_shift.FillBoundary(0, 1, geometry.getGeom().periodicity());
+
+    // its gradient on every face: zero away from the interfaces, the arm's correction on a crossing
+    // face, and the step between interior nodes on the faces among them
+    for (int d = 0; d < AMREX_SPACEDIM; ++d)
+    {
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(grad[d].boxArray().CellEqual(ghost_shift.boxArray())
+                                         && grad[d].DistributionMap() == ghost_shift.DistributionMap(),
+            "addGhostShiftGradient: the gradient must be on the interface geometry's layout");
+
+        const amrex::IntVect e_d = amrex::IntVect::TheDimensionVector(d);
+        for (amrex::MFIter mfi(grad[d], amrex::TilingIfNotGPU()); mfi.isValid(); ++mfi)
+        {
+            const amrex::Box& bx = mfi.tilebox();
+            auto const& g = grad[d].array(mfi);
+            auto const& shift = ghost_shift.const_array(mfi);
+            amrex::ParallelFor(bx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+            {
+                const amrex::IntVect iv(AMREX_D_DECL(i, j, k));
+                g(iv) += (shift(iv, 0) - shift(iv - e_d, 0)) / h;
             });
         }
     }

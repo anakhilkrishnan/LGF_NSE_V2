@@ -5,6 +5,7 @@
 #include <AMReX_REAL.H>
 
 #include <cmath>
+#include <string>
 
 // settings of the sharp-interface solve, read from the inputs with prefix "interface."
 //
@@ -30,6 +31,8 @@
 //   interface.row_scale_probes   markers per interface whose diagonal entry sets that
 //                                interface's row scale; 0 leaves the rows unscaled
 //                                                                              default 4
+//   interface.gradient_correction   face | cell: how correctFaceGradient() corrects G phi next to
+//                                an interface (SharpInterfacePoisson.H)         default face
 struct SharpInterfaceConfig
 {
     int levelset_degree = 3;
@@ -77,6 +80,22 @@ struct SharpInterfaceConfig
     // same scale, and the iterations return to what one hole needs (48)
     int row_scale_probes = 4;
 
+    // WHY THERE ARE TWO GRADIENT CORRECTIONS. A face whose arm crosses an interface takes the
+    // gradient of the exterior solution: the interior node's value is replaced by the exterior
+    // solution's Taylor extension to it, its ghost value. "face" does this on the crossing face
+    // only; the interior node's other faces keep its own value, so the corrected gradient is not
+    // the gradient of any cell field and has a curl, (shift of one interior node - shift of its
+    // neighbour) / h^2 on the node between two crossing faces. The shift ~ sigma times the node's
+    // distance from the crossing, which jumps with the cut from row to row: a sawtooth of size
+    // sigma / h along the surface. "cell" gives each interior node next to an interface one ghost
+    // value (the mean over its arms) and adds the gradient of that cell field on every face: no
+    // curl at all, the same correction on every crossing face whose interior node ends one arm,
+    // and the mean where it ends two or more (D of the corrected gradient on the exterior nodes
+    // next to such a node is then off by their spread / h^2). Faces between two interior nodes
+    // change too; nothing on the exterior side reads them. In a flow the curl of "face" is
+    // vorticity that each projection writes into the fluid next to the wall (BodyProjection.H)
+    std::string gradient_correction = "face";
+
     // ghost cells psi must carry: a band node's closest-point iterates stay within closestPointReach()
     // of it, and the interpolant there reads levelset_degree / 2 + 1 cells beyond its own cell
     amrex::Real closestPointReach() const { return band_width + 1.0; }
@@ -98,6 +117,7 @@ struct SharpInterfaceConfig
         pp.query("gmres_restart", gmres_restart);
         pp.query("gmres_verbose", gmres_verbose);
         pp.query("row_scale_probes", row_scale_probes);
+        pp.query("gradient_correction", gradient_correction);
 
         AMREX_ALWAYS_ASSERT_WITH_MESSAGE(levelset_degree == 3 || levelset_degree == 5,
             "inputs: interface.levelset_degree must be 3 or 5");
@@ -111,6 +131,8 @@ struct SharpInterfaceConfig
             "inputs: interface.gmres_tol, gmres_max_iter and gmres_restart must be positive");
         AMREX_ALWAYS_ASSERT_WITH_MESSAGE(row_scale_probes >= 0, "inputs: interface.row_scale_probes must not be negative");
         AMREX_ALWAYS_ASSERT_WITH_MESSAGE(trace_points == 3 || trace_points == 4, "inputs: interface.trace_points must be 3 or 4");
+        AMREX_ALWAYS_ASSERT_WITH_MESSAGE(gradient_correction == "face" || gradient_correction == "cell",
+            "inputs: interface.gradient_correction must be face or cell");
     }
 };
 

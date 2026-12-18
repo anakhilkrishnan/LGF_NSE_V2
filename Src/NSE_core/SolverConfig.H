@@ -57,6 +57,9 @@ struct SolverConfig
     // (BodyProjection.H); interface.* inputs tune its sharp-interface solve (SharpInterfaceConfig.H)
     bool immersed_body = false;
     std::string immersed_body_bc = "no_penetration";   // no_penetration or zero_gradient
+    // a check, not a run: after the initial projection, this many velocity refreshes, each put
+    // back onto the bodies, with no time step between; reports and stops (0: off)
+    int body_refresh_check = 0;
 
     void readInputs()
     {
@@ -111,6 +114,8 @@ struct SolverConfig
             pp.query("immersed_body_bc", immersed_body_bc);
             AMREX_ALWAYS_ASSERT_WITH_MESSAGE(immersed_body_bc == "no_penetration" || immersed_body_bc == "zero_gradient",
                 "inputs: immersed_body_bc must be no_penetration or zero_gradient");
+            pp.query("body_refresh_check", body_refresh_check);
+            AMREX_ALWAYS_ASSERT_WITH_MESSAGE(body_refresh_check >= 0, "inputs: body_refresh_check must not be negative");
         }
 
         // refine_ratio related checks

@@ -196,6 +196,18 @@ Three details make the projection idempotent (P^2 = P), which IF-HERK needs beca
 
 A velocity refreshed from the vorticity (Biot-Savart knows nothing of the bodies) gets the bodies back by one more solve with no source. The domain manager keeps the bodies' boxes in the support, and GMRES warm-starts from the last sigma.
 
+**The correction's curl.** The exact projected field has no vorticity: the body is a source sheet, and only the normal velocity jumps across it. The corrected gradient of the first detail above does have a curl. Only the crossing face is corrected, and the interior node's other faces keep its own value, so every projection writes a grid-scale sawtooth of vorticity of size sigma / h on the nodes beside the surface. A velocity refresh keeps that vorticity, drops the potential flow, and the re-projection writes the sawtooth again. Two inputs control and measure this (`Body_Projection_Vorticity.md` has the derivation and the tests):
+
+```
+interface.gradient_correction = face   # the default: as above
+                               # cell: one shift per interior node, applied as a gradient on every face;
+                               #   no curl, but D u misses zero next to nodes that end two arms
+body_refresh_check = 4         # a check, not a run: four refreshes of the initial state, each put back
+                               #   onto the bodies, one line of measurements each, then stop
+```
+
+With `cell`, a uniform stream past the cylinder makes no vorticity at all: |omega| stays at round-off while time stepping. That is this model's exact behaviour, since with fluid on both sides of a source sheet, potential flow solves Navier-Stokes. The wakes and shed vorticity described below were all made with `face`, by the correction's curl.
+
 The status line gains `body_gmres` (GMRES iterations over the step's three solves), `body_un_max` and `body_un_rms` (the flow through the surface, n . (u + u_inf) over the crossings), and the plotfiles gain `body_psi` (threshold it at `body_psi <= 0` in VisIt to hide the inside). The divergence diagnostics skip the cells inside the bodies; outside them, next to a surface too, D u = 0 holds to the solver's tolerance.
 
 ### The 2D cases, and switching between them
@@ -223,7 +235,8 @@ mpiexec -n 4 ./nserun inputs_2d_cylinder_freestream n_cell_base="1000 400" set_d
 What to expect, from that coarse run, which stays stable to t = 30:
 
 - **The start.** The first projection gives potential flow around the cylinder (flow through the wall 9e-4). The prediction then pushes the stream through the surface, and the flow through the wall jumps (max 1.55 near t = 0.5) before settling at an rms of about 0.05 (max about 0.2), with a spike at every velocity refresh (every 100 steps).
-- **A wake from a wall with no wall condition.** The wall sheds vorticity from the start, by the mechanism described for the dipole below, at a steady rate: each sign's circulation in the fluid grows at about 0.28 per unit time, to 9.8 at t = 30. Two shear layers leave the cylinder's shoulders and form a closed wake; it loses its symmetry after t = 20, and by t = 30 it has rolled up into an alternating street. That looks like the wake of a no-slip cylinder, but the shedding is set by the numerics (viscosity acting across the surface onto a fictitious interior), not by a wall condition.
+- **A wake, from the correction's curl.** With the default `face`, the wall sheds vorticity from the start at a steady rate: each sign's circulation in the fluid grows at about 0.28 per unit time, to 9.8 at t = 30. Two shear layers leave the cylinder's shoulders and form a closed wake; it loses its symmetry after t = 20, and by t = 30 it has rolled up into an alternating street. All of it is vorticity written by the projection's correction (see "The correction's curl" above). With `cell` no vorticity forms, and the flow stays potential flow.
+- **Finer grids and refreshes.** With `face`, h = 0.005 at Re 500 blew up at t = 0.29. The support changed almost every step there, each change forced a refresh, and each refresh added another copy of the sawtooth, raising the largest flow through the wall by 0.7 to 0.9. With `cell`, refreshes change nothing; the domain manager's relative threshold then tags round-off (there is no vorticity to normalize by), so hold the domain with `support_threshold = 2` to run it.
 - **Cost.** 0.14 s a step at the start and 0.9 s at t = 20 to 30 on two ranks, as the wake grows; GMRES takes 48 to 53 iterations a step. The input's h = 0.02 starts at 0.17 s a step on two ranks and has only been run for 20 steps.
 
 ### A vortex dipole meets the cylinder
@@ -239,12 +252,12 @@ mpiexec -n 4 ./nserun inputs_2d_dipole_cylinder n_cell_base="400 400" set_dt_bas
 What to expect, from a coarse run (h = 0.02, dt = 0.008) that stays stable to t = 20:
 
 - **Flow through the wall.** With `no_penetration` the smooth part is removed (rms 0.009 at t = 1.6, against 0.05 to 0.08 with `zero_gradient`). What is left is a pattern on the scale of the crossings: there are about twice as many crossings as markers, the rows are tested against the markers (Galerkin), and the viscous term, which crosses the surface, keeps feeding it at a rate proportional to invRe (with invRe = 0 it stays at the initial 1e-4). It follows the tangential velocity on the wall: `body_un_max` is near 0.09 before the dipole arrives, peaks at 0.57 as it passes the cylinder (t = 5.8), and settles near 0.1.
-- **Vorticity shed at the wall.** u jumps across the surface (the tangential velocity outside, a fictitious one inside), and the curl puts that vortex sheet on the surface's nodes. The projection keeps it, the viscous and convective terms carry it into the fluid, so the wall sheds vorticity as a no-slip wall would, but at a rate set by the numerics: each sign's circulation in the fluid grows from 1.0 to 1.7 by t = 10 (1.0 throughout without the body). This secondary vorticity is why the dipole's vortices turn back from the cylinder by t = 12, as they would from a no-slip wall.
-- **Refining does not remove it.** At t = 2.4, h = 0.02 and h = 0.01 shed the same vorticity into the fluid (0.0187 and 0.0188 of each sign), the vorticity inside the body does not shrink (0.071 and 0.090), and the rms flow through the wall is 0.021 and 0.023. The scheme converges to another problem: an impermeable surface coupled by viscosity to a fictitious interior. Removing it needs the body in the momentum equation (a surface force, or jump corrections in the viscous and convective terms), which is the next step.
+- **Vorticity shed at the wall, with `face`.** Each sign's circulation in the fluid grows from 1.0 to 1.7 by t = 10 (1.0 throughout without the body), and this secondary vorticity turns the dipole's vortices back from the cylinder by t = 12, as a no-slip wall would. It is vorticity written by the projection's correction (see "The correction's curl" above), not shed by the model: with fluid on both sides and no tangential condition, the model makes none.
+- **Refining does not remove it.** At t = 2.4, h = 0.02 and h = 0.01 shed the same vorticity into the fluid (0.0187 and 0.0188 of each sign), the vorticity inside the body does not shrink (0.071 and 0.090), and the rms flow through the wall is 0.021 and 0.023. The correction's sawtooth has a circulation that does not depend on h, which explains this. A wall that makes vorticity needs a tangential condition: the body in the momentum equation (a surface force, or jump corrections in the viscous and convective terms), which is the next step.
 - **Cost.** GMRES takes about 20 iterations a solve (55 to 61 a step). The body solve dominates the step: 0.25 s against 0.015 s without the body at 400^2 on two ranks, and about 1 s a step at the input's 800^2 early on (it grows with the support). On one GPU (CUDA) the 800^2 run took about 0.45 s a step.
 - **A run past t = 20.** The 800^2 run, restarted at t = 20, blew up near t = 25.3: the flow through the wall rose from 0.04 to about 0.4 near t = 21.8 and stayed there, then the prediction's divergence grew and the fields went NaN. The cause is not identified yet.
 
-Limits: no flow through the surface and nothing else (the shedding above); static bodies; spheres (circles) only so far; run in 2D only, on CPUs and on one GPU (the 3D build compiles, with no 3D case yet).
+Limits: no flow through the surface and nothing else, so no vorticity of the model's own (the shedding above is the correction's, with `face`); the dipole case has not been run with `cell`; static bodies; spheres (circles) only so far; run in 2D only, on CPUs and on one GPU (the 3D build compiles, with no 3D case yet).
 
 ## Contributing to the code
 

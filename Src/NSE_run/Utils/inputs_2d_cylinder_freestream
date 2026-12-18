@@ -61,6 +61,14 @@ interface.row_scale_probes = 1
 interface.gmres_tol = 1.0e-10
 interface.gmres_verbose = 0
 
+# how the gradient is corrected next to a surface: face (the default) writes a grid-scale sawtooth of
+# vorticity at every projection, which each velocity refresh adds again; cell writes none, at the
+# cost of a divergence next to nodes that end two arms (Body_Projection_Vorticity.md)
+interface.gradient_correction = face
+
+# body_refresh_check = 4 instead runs four refreshes of the initial state, each put back onto the
+# bodies, prints what they change and stops
+
 write_plot = true
 plot_int = 200                  # every time unit
 plot_pressure = true

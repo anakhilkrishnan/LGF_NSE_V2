@@ -1,3 +1,61 @@
+# The body projection's vorticity: a curl-free form of the gradient correction, and a refresh check
+
+18 December 2026, branch `feat/nse-body-projection`, written by Claude. Details, derivation and every
+number: `Body_Projection_Vorticity.md`. The defaults are unchanged.
+
+**What was tested.** The h = 0.005, Re 500 flow past the cylinder blew up at t = 0.29 (step 147).
+The question: does the no-penetration projection write vorticity, and do the velocity refreshes
+stack it?
+
+- **The cause.** The projection subtracts `G dhat` plus a jump correction on each face whose arm
+  crosses a surface (`SharpInterfacePoisson::correctFaceGradient()`). That correction is no
+  gradient, so it has a curl: every projection writes a grid-scale sawtooth of vorticity on the
+  nodes beside the surface, of size sigma / h. Its Σ|ω|h² is 1.1 for U = 1 at h = 0.02, 0.01 and
+  0.005, where the exact field has none. A refresh keeps that vorticity and drops the bodies'
+  potential flow (a source sheet, with no vorticity). The re-projection rebuilds the potential flow
+  in full and writes the sawtooth again. At h = 0.005, four refreshes took Σ|ω|h² from 1.11 to
+  4.40 and the wall-flow max from 5e-5 to 3.17. In the failed run, refreshes came almost every
+  step after step 60.
+- **The change.** `interface.gradient_correction = face | cell` (`SharpInterfaceConfig.H`, default
+  `face`). `cell` (`SharpInterfacePoisson::addGhostShiftGradient()`) puts each arm's shift
+  -h^2 s_ext on its interior node, one value per node (the mean over its arms), and adds the
+  gradient of that cell field on every face. That gradient has no curl. A crossing face whose
+  interior node ends one arm gets exactly the `face` correction; where a node ends two or more, D u
+  on the exterior cells beside it misses zero by their spread / h^2. Faces between two interior
+  nodes change too; nothing on the fluid side reads them.
+- **The check.** `body_refresh_check = N` (`SolverConfig.H`, default 0; `main.cpp`): after the
+  initial projection, N refreshes, each put back onto the bodies, with no time step between. After
+  each it prints `[body refresh check]`: |ω| beside the surface, inside and in the fluid, the wall
+  flow, max D u on fluid cells, and the change on fluid faces. Then it stops.
+
+**Results** (2D, uniform stream past the cylinder, Re 500).
+
+- **Refresh check, h = 0.005.** With `cell`: |ω| at round-off (1e-13) everywhere, the wall flow
+  7.1e-5 throughout, and each refresh plus re-projection changes u on fluid faces by 1e-16.
+  With `face`: Σ|ω|h² 1.11, 2.06, 2.89, 3.67, 4.40 and wall-flow max 5e-5, 0.90, 1.73, 2.48, 3.17.
+  The divergence on fluid cells, with `cell` against `face`: 0.026, 0.016, 0.011 at h = 0.02, 0.01,
+  0.005, against 1e-7.
+- **Time stepping, h = 0.005, `cell`.** The largest cell-averaged |ω| after steps 1 to 3 is 1e-13
+  (`face`: 98, 90, 80): a uniform stream stays potential flow. With no vorticity to normalize by,
+  the relative `support_threshold` tags round-off, and the support grew every step. With the
+  domain held (`support_threshold = 2`) the run is stable to step 300 (t = 0.6). Each refresh
+  (every 100 steps) returns the field exactly to its initial state. The wall-flow max is 0.13 to
+  0.17 at the start and 0.044 before each refresh. The divergence on fluid cells is 11 after the
+  first step and 2.0 by step 99, against 1e-7 with `face`. The likely cause, unchecked: the mean
+  over a node's arms misses the source jump [f] they carry in a time step.
+
+**What it means.** With fluid on both sides of a source sheet and no tangential condition,
+potential flow solves Navier–Stokes, so this model makes no vorticity at the wall. The `face` runs'
+wakes and shed vorticity were the correction's curl: the flow past the cylinder (shedding 0.28 per
+unit time, a street by t = 30) and the dipole case (secondary vorticity, vortices turning back,
+unchanged by refining). The docs that called it shedding by viscosity across the surface
+(README, `BodyProjection.H`, the entry below) are corrected here. For the NSE design: the
+vorticity a sharp body force writes, curl(K f), must have no grid-scale part along the surface.
+
+**Not done.** `cell` stays opt-in: its divergence error would need the sharp solve to use the
+same one ghost value per node (the exterior cells' IIM terms built from it), which changes the
+sharp discretization. The dipole case has not been run with `cell`, and nothing in 3D.
+
 # Flow past a cylinder; what no_penetration is, and what refining shows
 
 December 2026, branch `feat/nse-body-projection`, written by Claude.
@@ -12,7 +70,8 @@ December 2026, branch `feat/nse-body-projection`, written by Claude.
 - **Coarse run** (h = 0.04, dt = 0.01, to t = 30): stable. The first projection gives potential
   flow; the flow through the wall then settles at an rms of about 0.05 (U = 1). The wall sheds
   each sign's circulation at about 0.28 per unit time (9.8 at t = 30), and the wake loses its
-  symmetry after t = 20 and rolls up into an alternating street by t = 30.
+  symmetry after t = 20 and rolls up into an alternating street by t = 30. (Superseded on
+  18 December 2026: that vorticity is the gradient correction's curl; see the top entry.)
 - **Wording.** `no_penetration` is no flow through the surface and nothing else: the tangential
   velocity and the wall shear are left to the prediction, so it is neither a no-slip nor a
   free-slip wall (README, CHANGES, `BodyProjection.H`, the inputs files).
@@ -20,7 +79,8 @@ December 2026, branch `feat/nse-body-projection`, written by Claude.
   `u = r - G dhat` is still applied there, so the interior velocity is not projected and is not
   flow. Refining the dipole case (h = 0.02 against 0.01 at t = 2.4) leaves the vorticity shed into
   the fluid and inside the body unchanged: the scheme converges to another problem, not to the
-  no-penetration flow. An 800^2 dipole run on one GPU, restarted at t = 20, blew up near
+  no-penetration flow (Superseded on 18 December 2026: the correction's sawtooth has a
+  circulation independent of h, which is why; see the top entry.) An 800^2 dipole run on one GPU, restarted at t = 20, blew up near
   t = 25.3 after the flow through the wall rose near t = 21.8; the cause is not identified yet.
 
 # Immersed bodies in the projection: a 2D dipole-cylinder test
@@ -61,7 +121,8 @@ is unchanged. See the README section "Immersed bodies in the NSE solve".
   surface's nodes; the projection keeps it, and the viscous and convective terms carry it into
   the fluid. Each sign's circulation in the fluid grows from 1.0 to 1.7 by t = 10 (1.0 without
   the body), so the wall sheds like a no-slip wall, at a rate set by the numerics. The next
-  step is jump corrections in the viscous and convective terms.
+  step is jump corrections in the viscous and convective terms. (Superseded on 18 December 2026:
+  this vorticity is the gradient correction's curl, not shed by the model; see the top entry.)
 - **Checks.** 2D: the sharp-interface bench passes 8 of 8; `immersed_body = false` runs as before.
   3D: `nserun` and `lgfpoisson` build.
 
