@@ -43,6 +43,11 @@ stack it?
   0.17 at the start and 0.044 before each refresh. The divergence on fluid cells is 11 after the
   first step and 2.0 by step 99, against 1e-7 with `face`. The likely cause, unchecked: the mean
   over a node's arms misses the source jump [f] they carry in a time step.
+- **The dipole meeting the cylinder, h = 0.02, Re 4000, to t = 20.** With `cell`, each sign's
+  circulation in the fluid stays 1.000 (`face`: up to 1.78), nothing enters the body or sits
+  beside the surface, and the pair splits round the cylinder and re-forms behind it at x = +1.54,
+  where with `face` the cores turned back to x = -1.04. The flow through the wall runs at a median
+  0.043 between refreshes (`face`: 0.11); the divergence on fluid cells peaks at 0.078.
 
 **What it means.** With fluid on both sides of a source sheet and no tangential condition,
 potential flow solves Navier–Stokes, so this model makes no vorticity at the wall. The `face` runs'
@@ -54,7 +59,7 @@ vorticity a sharp body force writes, curl(K f), must have no grid-scale part alo
 
 **Not done.** `cell` stays opt-in: its divergence error would need the sharp solve to use the
 same one ghost value per node (the exterior cells' IIM terms built from it), which changes the
-sharp discretization. The dipole case has not been run with `cell`, and nothing in 3D.
+sharp discretization. Nothing has been run in 3D.
 
 # Flow past a cylinder; what no_penetration is, and what refining shows
 

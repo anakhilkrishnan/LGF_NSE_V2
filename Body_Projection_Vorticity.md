@@ -128,10 +128,28 @@ This run is no comparison of the two forms under the same refreshes: it is refre
 
 **Divergence on the fluid cells with `cell`.** It is 11 right after the first step and decays to 2.0 as the start-up transient does, against 1e-7 with `face`. The likely cause, not checked directly: in a time step the per-arm corrections also carry the source jump [f], which is large and rough next to the wall at the start, and the mean over the arms of a node does not reproduce it.
 
+### 6.3 The dipole meeting the cylinder, h = 0.02, Re 4000
+
+These are `inputs_2d_dipole_cylinder` runs with `n_cell_base = "400 400"` and `set_dt_base = 0.008`, to t = 20, with plotfiles every t = 1. The `face` run is the earlier coarse run. The current code with `face` reproduces its log to every printed digit at steps 1, 50 and 125. The `cell` run differs from it only in `interface.gradient_correction`. The run without the body goes to t = 8.
+
+- **Circulation.** The circulation of one sign in the fluid is the positive part of the plotted vorticity, which is averaged node → cell → node, summed outside the cylinder:
+  - `face`: 1.008 at t = 0, 1.23 at t = 4, 1.59 at t = 6, 1.76 to 1.78 from t = 10 on;
+  - `cell`: 1.000 throughout. Nothing enters the body (`face`: up to 0.27), and nothing sits beside the surface (max |ω| at most 0.001; `face`: up to 13 at t = 6).
+- **Path of the upper core** (the largest positive vorticity outside the cylinder):
+  - `face`: it rises over the cylinder and turns back, and is at (−1.04, 1.28) at t = 20, as from a no-slip wall;
+  - `cell`: the pair splits round the cylinder, is deflected to y = 0.90 over its top at t = 10, and re-forms behind it at (+1.54, 0.50) at t = 20, its starting height;
+  - without the body it travels straight along y = 0.50.
+  - The `cell` cores come no closer than 0.40 to the surface, so at Re 4000 their vorticity never reaches it. The peak |ω| at t = 20 is the same in both runs (10.44 and 10.48).
+- **Flow through the wall** (`body_un_max`): running median over 51 steps of 0.26 (`face`) and 0.025 (`cell`) at t = 5, and both 0.02 to 0.08 later. With `cell` it is lowest right after a refresh (median 0.0034) and 0.043 between refreshes; with `face`, 0.17 right after and 0.11 between.
+- **Divergence on the fluid cells**: `face` at most 1e-8; `cell` up to 0.078, and 0.009 at t = 20.
+- **Cost**: the same (median 0.41 s a step for `cell`, 0.49 for `face`, on two ranks; GMRES 61 and 57 iterations a step).
+
+So the dipole behaves as the model says it should: an impermeable source sheet in an all-fluid plane deflects the pair around it, like potential flow past a cylinder, and makes no vorticity. Everything the `face` run showed beyond that (secondary vorticity, the rebound, the vorticity inside the body) is the correction's curl.
+
 ## 7. What this means
 
 - **For the earlier `face` results.** The flow past the cylinder at h = 0.04 and 0.02 (a closed wake, shedding at about 0.28 per unit time, an alternating street by t = 30) and the dipole case (secondary vorticity at the wall, vortices turning back from the cylinder, "refining does not remove it") all rest on vorticity written by the correction's curl. That explains why refining did not change them: Σ|ω|h² of the sawtooth is independent of h. They are not results of the no-penetration model.
-- **For the no-penetration model itself.** Its exact solution for a start from uniform flow is steady potential flow, with no wake and no drag (d'Alembert). A wall makes vorticity only through a tangential condition: no-slip, or a free-slip stress condition on a real boundary. Here the body is a source sheet in an all-fluid plane and the velocity has no tangential condition, so the model has no vorticity source, in the continuum as in the `cell` runs. A vortex dipole meeting the cylinder would only be advected and diffused through it, deflected by the sheet's potential flow.
+- **For the no-penetration model itself.** Its exact solution for a start from uniform flow is steady potential flow, with no wake and no drag (d'Alembert). A wall makes vorticity only through a tangential condition: no-slip, or a free-slip stress condition on a real boundary. Here the body is a source sheet in an all-fluid plane and the velocity has no tangential condition, so the model has no vorticity source, in the continuum as in the `cell` runs. The vortex dipole of section 6.3 is only deflected round the cylinder by the sheet's potential flow.
 - **For the NSE design** (`nse_with_interfaces_outline.md`). The body enters as a force K f in the momentum equation and the projection keeps the plain G. Then D u = 0 holds everywhere, and a refresh from ω needs no re-projection. The vorticity written at the wall is curl(K f), which should be the physical no-slip flux and smooth along the surface. A sharp K built face by face, like `face` here, would write a sawtooth into it. Requirement: **curl(K f) must carry no grid-scale part along the surface.**
 - **For `cell` as it stands.** It removes the curl but not the divergence error where a node ends several arms. Making both exact would need the sharp solve to use the same one ghost value per node: the exterior cells' IIM terms built from Δ instead of each arm's own correction. That changes the sharp discretization and its validated convergence, so it is not done here.
 
