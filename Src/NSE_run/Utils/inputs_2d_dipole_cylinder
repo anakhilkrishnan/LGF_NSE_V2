@@ -2,8 +2,10 @@
 #
 # The dipole (dipole_cylinder in InitialVorticity.H: Gamma = 1, half-separation b = 0.5, core
 # delta = 0.1, starting at x = -1.5) travels in +x at about Gamma / (4 pi b) = 0.16 towards a
-# cylinder of radius b at the origin (ImmersedBodies.H). The cylinder is felt only through the
-# projection (BodyProjection.H): the wall condition below, no no-slip. Re = Gamma / nu = 4000.
+# cylinder of radius b at the origin (ImmersedBodies.H). Needs the 2D case dipoleCylinderVorticity
+# in InitialVorticity.H and Ux = 0 in FreestreamVelocity.H (the run prints the free stream it was
+# built with). The cylinder is felt only through the projection (BodyProjection.H): the wall
+# condition below and nothing else, so no no-slip. Re = Gamma / nu = 4000.
 #
 #   cp inputs_2d_dipole_cylinder inputs   (or pass it: mpiexec -n 4 ./nserun inputs_2d_dipole_cylinder)
 
@@ -48,8 +50,8 @@ n_lookup = 32                   # the 2D LGF table
 track_interface = false
 
 # the immersed bodies (the active case in ImmersedBodies.H) and the wall condition of the
-# projection: no_penetration (u . n = 0 on the surface: a slip wall) or zero_gradient
-# (d dhat / dn = 0: the predicted flow through the surface is kept)
+# projection: no_penetration (u . n = 0 on the surface; the tangential velocity is left free) or
+# zero_gradient (d dhat / dn = 0: the predicted flow through the surface is kept)
 immersed_body = true
 immersed_body_bc = no_penetration
 

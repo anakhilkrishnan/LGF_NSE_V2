@@ -406,22 +406,29 @@ amrex::Real decayingVortexVorticity (int comp, amrex::Real x, amrex::Real y, amr
 #endif
 
 // ---------------------------------------------------------------------------
-// 2D vortex dipole meeting a circular cylinder: two Gaussian vortices of opposite sign, b above
-// and below the x axis, travelling in +x at about Gamma / (4 pi b) (Gamma > 0 on top) towards a
-// cylinder of radius b centred on the axis. dipole_cylinder is the single source of the
-// geometry: ImmersedBodies.H places the cylinder from it. The body is felt only through the
-// projection (BodyProjection.H), so this is the case that exercises it.
+// The circular cylinder of the 2D immersed-body cases below: diameter 1, centred at the origin.
+// ImmersedBodies.H places the body from it. The body is felt only through the projection
+// (BodyProjection.H): no flow through its surface, nothing else.
+// ---------------------------------------------------------------------------
+namespace cylinder_2d
+{
+    constexpr amrex::Real x      = 0.0;         // centre
+    constexpr amrex::Real y      = 0.0;
+    constexpr amrex::Real radius = 0.5;         // D = 1
+}
+
+// ---------------------------------------------------------------------------
+// 2D vortex dipole meeting the cylinder: two Gaussian vortices of opposite sign, b above and below
+// the x axis, travelling in +x at about Gamma / (4 pi b) (Gamma > 0 on top) towards it. No free
+// stream: set Ux = 0 in FreestreamVelocity.H with this case.
 // ---------------------------------------------------------------------------
 namespace dipole_cylinder
 {
-    constexpr amrex::Real Gamma       = 1.0;    // circulation of each vortex; Re = Gamma / nu comes from invRe
-    constexpr amrex::Real b           = 0.5;    // half-separation of the vortices
-    constexpr amrex::Real delta       = 0.1;    // core radius, exp(-r^2/delta^2) convention (delta / b = 0.2)
-    constexpr amrex::Real x0          = -1.5;   // initial dipole centre: 2b upstream of the cylinder's surface
-    constexpr amrex::Real cutoff      = 6.0;    // omega = 0 beyond cutoff*delta from a core (exp(-36) ~ 2e-16)
-    constexpr amrex::Real body_x      = 0.0;    // cylinder centre
-    constexpr amrex::Real body_y      = 0.0;
-    constexpr amrex::Real body_radius = b;      // cylinder radius: the dipole's half-separation
+    constexpr amrex::Real Gamma  = 1.0;                 // circulation of each vortex; Re = Gamma / nu comes from invRe
+    constexpr amrex::Real b      = cylinder_2d::radius; // half-separation of the vortices: the cylinder's radius
+    constexpr amrex::Real delta  = 0.1;                 // core radius, exp(-r^2/delta^2) convention (delta / b = 0.2)
+    constexpr amrex::Real x0     = -1.5;                // initial dipole centre: 2b upstream of the cylinder's surface
+    constexpr amrex::Real cutoff = 6.0;                 // omega = 0 beyond cutoff*delta from a core (exp(-36) ~ 2e-16)
 }
 
 // one Gaussian vortex, omega_z = Gamma / (pi delta^2) exp(-s^2 / delta^2), s = distance to (xc, yc)
@@ -446,6 +453,19 @@ amrex::Real dipoleCylinderVorticity (int comp, amrex::Real x, amrex::Real y, amr
 }
 
 // ---------------------------------------------------------------------------
+// 2D flow past the cylinder: a uniform stream, U = 1 in +x (set Ux = 1 in FreestreamVelocity.H
+// with this case), and no vorticity at t = 0. The first projection turns the stream into
+// potential flow around the cylinder; whatever vorticity appears afterwards comes from the wall.
+// Re = U D / nu = 1 / invRe.
+// ---------------------------------------------------------------------------
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+amrex::Real cylinderFreestreamVorticity (int comp, amrex::Real x, amrex::Real y, amrex::Real z) noexcept
+{
+    amrex::ignore_unused(comp, x, y, z);
+    return 0.0;
+}
+
+// ---------------------------------------------------------------------------
 // Initial vorticity omega_0(x, y, z). Every case follows the same contract:
 //   comp    : physical direction of the component (0 = x, 1 = y, 2 = z)
 //   x, y, z : physical coordinates (the 2D build passes z = 0 and only asks for comp = 2)
@@ -460,7 +480,8 @@ amrex::Real initialVorticity (int comp, amrex::Real x, amrex::Real y, amrex::Rea
 {
 #if AMREX_SPACEDIM == 2
     // return decayingVortexVorticity(comp, x, y, z);
-    return dipoleCylinderVorticity(comp, x, y, z);
+    // return dipoleCylinderVorticity(comp, x, y, z);       // with Ux = 0 in FreestreamVelocity.H
+    return cylinderFreestreamVorticity(comp, x, y, z);      // with Ux = 1 in FreestreamVelocity.H
 #else
     // return vortexRingVorticity(comp, x, y, z);
     // return archerRingVorticity(comp, x, y, z);

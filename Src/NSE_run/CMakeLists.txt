@@ -45,6 +45,14 @@ add_custom_command(TARGET nserun POST_BUILD
     COMMENT "Syncing the 2D dipole-cylinder inputs file to Exec/NSE_test..."
 )
 
+# Update the 2D immersed-body test's input file (flow past a cylinder)
+add_custom_command(TARGET nserun POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${CMAKE_CURRENT_SOURCE_DIR}/Utils/inputs_2d_cylinder_freestream"
+    "${BUILD_PARENT_DIR}/NSE_test/inputs_2d_cylinder_freestream"
+    COMMENT "Syncing the 2D flow-past-a-cylinder inputs file to Exec/NSE_test..."
+)
+
 # Update the jobscript file
 add_custom_command(TARGET nserun POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different

@@ -27,18 +27,24 @@
  * surface the Neumann condition named by immersed_body_bc:
  *
  *   no_penetration   d dhat/dn = n . (r + u_inf)    u = r - G dhat has no normal component on the
- *                                                   surface: an impermeable slip wall
+ *                                                   surface. Nothing else: the tangential velocity
+ *                                                   and the wall shear are left to the prediction,
+ *                                                   so this is not a free-slip wall either
  *   zero_gradient    d dhat/dn = 0                  the predicted flow through the surface is kept,
  *                                                   so the body is all but transparent
  *
  * n . r is read where the grid lines cross the surface, from the exterior side: r averaged to cell
  * centres, each component traced one-sided like phi in a Dirichlet row, then dotted with n.
  *
- * THE FACES ACROSS A SURFACE. Inside a body dhat continues harmonically (the sharp solve's
- * default: the prediction's divergence in there is left alone). On a face whose arm crosses a
- * surface, the MAC difference of the continued dhat mixes the slopes of both sides; it is
- * corrected by the arm's exterior jump correction (correctGradient()), so that D u = 0 on every
- * exterior cell, next to a surface too.
+ * INSIDE A BODY. The source D r is dropped on the cells whose centre lies inside a body, and dhat
+ * continues harmonically there (the sharp solve's default); the step in the source at the surface
+ * enters the jump corrections. u = r - G dhat is still applied on every face, inside too, so the
+ * interior velocity is not projected (D u = D r in there) and is not flow: nothing reads it on the
+ * wall, but H^i diffuses it across the surface and the velocity refresh sees its vorticity.
+ *
+ * THE FACES ACROSS A SURFACE. On a face whose arm crosses a surface, the MAC difference of the
+ * continued dhat mixes the slopes of both sides; it is corrected by the arm's exterior jump
+ * correction (correctGradient()), so that D u = 0 on every exterior cell, next to a surface too.
  *
  * WHY THE NEUMANN ROWS ARE VELOCITY ROWS. IF-HERK projects at every stage and carries G dhat of
  * the earlier stages in its registers w^{i,i}, so the projection must be one: P^2 = P, a second
@@ -54,18 +60,23 @@
  * across the surface (the fictitious interior's too), and that feeds such a pattern of flow
  * through the wall at a rate ~ invRe; with invRe = 0 it stays at the initial 1e-4. In the 2D
  * test at h = 0.02 its rms is 0.009 at t = 1.6 (its smooth part at most 0.005, against an rms of
- * 0.05 to 0.08 with zero_gradient); its max follows the slip velocity, up to 0.57 as the dipole
- * passes the cylinder.
+ * 0.05 to 0.08 with zero_gradient); its max follows the tangential velocity on the wall, up to
+ * 0.57 as the dipole passes the cylinder. Refining does not shrink it (rms 0.021 and 0.023 at
+ * t = 2.4 for h = 0.02 and 0.01).
  *
- * WHAT IS LEFT ON THE WALL NODES. Between the slip velocity outside and the fictitious velocity
- * inside, u jumps across the surface: a vortex sheet, which the curl puts on the nodes of the
- * surface. The projection cannot remove it (it is what keeps the flow tangent), but nothing keeps
- * it bound either: H^i diffuses it into the fluid and the convective term carries it off. The slip
- * wall therefore sheds vorticity of both signs, as a no-slip wall would, at a rate set by the
+ * WHAT IS LEFT ON THE WALL NODES. Between the tangential velocity outside and the fictitious
+ * velocity inside, u jumps across the surface: a vortex sheet, which the curl puts on the nodes of
+ * the surface. The projection cannot remove it (it is what keeps the flow tangent), but nothing
+ * keeps it bound either: H^i diffuses it into the fluid and the convective term carries it off.
+ * The wall therefore sheds vorticity of both signs, as a no-slip wall would, at a rate set by the
  * numerics and the fictitious interior rather than by a wall condition. In the 2D test each
- * sign's circulation in the fluid grows from 1.0 to 1.7 (it stays 1.0 without the body). Binding
- * the sheet, or releasing it on purpose as the no-slip flux, needs jump corrections in the
- * viscous and convective terms: the next step, not this one.
+ * sign's circulation in the fluid grows from 1.0 to 1.7 (it stays 1.0 without the body). This is
+ * not a discretization error that refines away: at t = 2.4 the vorticity shed into the fluid is
+ * the same for h = 0.02 and 0.01, and the vorticity inside the body does not shrink. The scheme
+ * converges to another problem, an impermeable surface coupled by viscosity to a fictitious
+ * interior. Binding the sheet, or releasing it on purpose as the no-slip flux, needs the body in
+ * the momentum equation (a surface force, or jump corrections in the viscous and convective
+ * terms): the next step, not this one.
  *
  * WHAT IT DOES NOT DO, by design, for this first test:
  *   - the velocity prediction knows nothing of the bodies: no no-slip, and the vortex sheet above

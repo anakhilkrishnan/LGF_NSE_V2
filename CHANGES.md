@@ -1,3 +1,28 @@
+# Flow past a cylinder; what no_penetration is, and what refining shows
+
+December 2026, branch `feat/nse-body-projection`, written by Claude.
+
+- **Case `cylinderFreestreamVorticity`** (`InitialVorticity.H`, now the active 2D case): a uniform
+  stream, U = 1 in +x (`Ux = 1` in `FreestreamVelocity.H`, 2D builds only), no vorticity at t = 0,
+  past the cylinder; `Utils/inputs_2d_cylinder_freestream` (Re = U D / nu = 200, h = 0.02,
+  dt = 0.005, `n_IF = 5`: at this Re the stage integrating factor reaches 5 cells). The cylinder
+  of both 2D cases is now `cylinder_2d` (`ImmersedBodies.H`: `cylinder2DBody()`). A case is the
+  active `initialVorticity()` and the free stream together; every run prints the free stream it
+  was built with.
+- **Coarse run** (h = 0.04, dt = 0.01, to t = 30): stable. The first projection gives potential
+  flow; the flow through the wall then settles at an rms of about 0.05 (U = 1). The wall sheds
+  each sign's circulation at about 0.28 per unit time (9.8 at t = 30), and the wake loses its
+  symmetry after t = 20 and rolls up into an alternating street by t = 30.
+- **Wording.** `no_penetration` is no flow through the surface and nothing else: the tangential
+  velocity and the wall shear are left to the prediction, so it is neither a no-slip nor a
+  free-slip wall (README, CHANGES, `BodyProjection.H`, the inputs files).
+- **Documented.** Inside a body the source `D r` is dropped and dhat continues harmonically, but
+  `u = r - G dhat` is still applied there, so the interior velocity is not projected and is not
+  flow. Refining the dipole case (h = 0.02 against 0.01 at t = 2.4) leaves the vorticity shed into
+  the fluid and inside the body unchanged: the scheme converges to another problem, not to the
+  no-penetration flow. An 800^2 dipole run on one GPU, restarted at t = 20, blew up near
+  t = 25.3 after the flow through the wall rose near t = 21.8; the cause is not identified yet.
+
 # Immersed bodies in the projection: a 2D dipole-cylinder test
 
 December 2026, branch `feat/nse-body-projection` (from `feat/sharp-interface`), written by Claude.
@@ -6,7 +31,8 @@ is unchanged. See the README section "Immersed bodies in the NSE solve".
 
 - **`BodyProjection`** (`NSE_core`): with `immersed_body = true`, every IF-HERK stage solves
   `L_C dhat = D r` as the exterior problem of `LGF_sharp_int`, with `immersed_body_bc =
-  no_penetration` (d dhat/dn = n . (r + u_inf), a slip wall; the default) or `zero_gradient`.
+  no_penetration` (d dhat/dn = n . (r + u_inf): no flow through the surface and nothing else; the
+  default) or `zero_gradient`.
   It also puts the bodies back into a velocity refreshed from the vorticity, at the start, after
   a restart and after every refresh (`ProjectionWorkspace::projectOntoBodies()`).
 - **An idempotent projection.** The faces across a surface get the arm's exterior jump correction
@@ -31,10 +57,10 @@ is unchanged. See the README section "Immersed bodies in the NSE solve".
   stable to t = 20, GMRES 55 to 61 iterations a step (three solves); max flow through the wall
   near 0.09 before the dipole arrives, 0.57 at its peak (t = 5.8); rms 0.009 at t = 1.6 against
   0.05 to 0.08 with `zero_gradient`.
-- **Vorticity shed by the slip wall.** The jump of u across the surface is a vortex sheet on the
+- **Vorticity shed at the wall.** The jump of u across the surface is a vortex sheet on the
   surface's nodes; the projection keeps it, and the viscous and convective terms carry it into
   the fluid. Each sign's circulation in the fluid grows from 1.0 to 1.7 by t = 10 (1.0 without
-  the body), so the slip wall sheds like a no-slip wall, at a rate set by the numerics. The next
+  the body), so the wall sheds like a no-slip wall, at a rate set by the numerics. The next
   step is jump corrections in the viscous and convective terms.
 - **Checks.** 2D: the sharp-interface bench passes 8 of 8; `immersed_body = false` runs as before.
   3D: `nserun` and `lgfpoisson` build.

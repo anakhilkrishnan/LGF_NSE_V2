@@ -55,6 +55,11 @@ void extendedMain()
     SolverConfig sol_cfg;
     sol_cfg.readInputs();
 
+    // the free stream is compiled in with the case (FreestreamVelocity.H): say which one this is
+    const auto uinf_start = freestreamVelocity(sol_cfg.t_start);
+    amrex::Print() << "Free stream u_inf(t_start) = (" AMREX_D_TERM(<< uinf_start[0], << ", " << uinf_start[1],
+                                                                    << ", " << uinf_start[2]) << ")\n";
+
     DomainManager dmgr(sol_cfg);
 
     // immersed bodies are felt through the projection, so their boxes must always be in the grid

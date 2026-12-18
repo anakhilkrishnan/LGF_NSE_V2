@@ -9,13 +9,22 @@
 // prescribe freestream velocity behavior through inlined functions
 // intended to be computed host-side once, and passed to any device kernel
 
+// the free stream belongs to the active case in InitialVorticity.H: switch the two together
 namespace freestream_params
 {
+#if AMREX_SPACEDIM == 2
+    // flow past the cylinder (cylinderFreestreamVorticity): U = 1 in +x
+    constexpr amrex::Real Ux = 1.0, Uy = 0.0, Uz = 0.0;
+
+    // the dipole meeting the cylinder (dipoleCylinderVorticity) and the decaying vortex: none
+    // constexpr amrex::Real Ux = 0.0, Uy = 0.0, Uz = 0.0;
+#else
     // general case, no freestream velocity
     constexpr amrex::Real Ux = 0.0, Uy = 0.0, Uz = 0.0;
 
     // Liska & Colonius (2016), Sec. 6.4: constant u_inf = (0, 0, -0.18686) Gamma0/R0
     // constexpr amrex::Real Ux = 0.0, Uy = 0.0, Uz = -0.18686;
+#endif
 }
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE

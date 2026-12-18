@@ -24,14 +24,14 @@
 // Cases
 // ---------------------------------------------------------------------------
 
-// the cylinder of the 2D dipole-cylinder case (InitialVorticity.H)
+// the cylinder of the 2D cases, the dipole meeting it and the flow past it (InitialVorticity.H)
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
-SphereSDF dipoleCylinderBody () noexcept
+SphereSDF cylinder2DBody () noexcept
 {
     SphereSDF body;
-    body.radius    = dipole_cylinder::body_radius;
-    body.center[0] = dipole_cylinder::body_x;
-    body.center[1] = dipole_cylinder::body_y;
+    body.radius    = cylinder_2d::radius;
+    body.center[0] = cylinder_2d::x;
+    body.center[1] = cylinder_2d::y;
     return body;
 }
 
@@ -44,7 +44,7 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 SphereSDF immersedBody (int body) noexcept
 {
     amrex::ignore_unused(body);
-    return dipoleCylinderBody();
+    return cylinder2DBody();
 }
 
 // ---------------------------------------------------------------------------

@@ -174,17 +174,21 @@ GMRES takes 25 to 130 iterations at the default tolerance (1e-10; the Galerkin s
 
 Limits: data and solution are cell centred. Holes must be at least four cells apart along every grid line and four cells from the edge of the layout (both are checked). The geometry is built once per call; a moving interface rebuilds it. Everything has been built and run on CPUs only so far: the kernels are written for the GPU, but no CUDA build has been tried yet.
 
-## Immersed bodies in the NSE solve (first test)
+## Immersed bodies in the NSE solve (first tests)
 
 With `immersed_body = true`, static bodies (the active case in `Src/NSE_run/ImmersedBodies.H`, given by a signed distance, psi > 0 inside) are felt by the flow through the pressure projection alone. At every IF-HERK stage `L_C dhat = D r` is solved as the exterior problem of `LGF_sharp_int`, with a Neumann condition on each body (`Src/NSE_core/BodyProjection.H`):
 
 ```
 immersed_body = true
-immersed_body_bc = no_penetration   # d dhat/dn = n . (r + u_inf): u . n = 0 on the surface, a slip wall
+immersed_body_bc = no_penetration   # d dhat/dn = n . (r + u_inf): u . n = 0 on the surface, and nothing else
                                     # zero_gradient: d dhat/dn = 0, the predicted flow through the surface is kept
 ```
 
-The velocity prediction is unchanged: there is no no-slip, and the viscous term acts across the surfaces. Inside a body dhat continues harmonically. Three details make the projection idempotent (P^2 = P), which IF-HERK needs because it carries every stage's G dhat in its registers:
+`no_penetration` is only that: no flow through the surface. The velocity prediction is unchanged, so the tangential velocity and the wall shear are left to it. This is neither a no-slip nor a free-slip wall, and the viscous term acts across the surfaces.
+
+Inside a body, the source `D r` is dropped (on the cells whose centre is inside) and dhat continues harmonically; the step in the source at the surface enters the jump corrections. `u = r - G dhat` is still applied on every face, inside too. So the velocity inside is not projected (`D u = D r` there) and is not flow: nothing reads it on the wall, but the viscous term diffuses it across the surface and the velocity refresh sees its vorticity.
+
+Three details make the projection idempotent (P^2 = P), which IF-HERK needs because it carries every stage's G dhat in its registers:
 
 - the faces whose arm crosses a surface get the arm's exterior jump correction, so D u = 0 on every exterior cell;
 - n . r is read at the grid crossings from the exterior side: r averaged to cell centres, each component traced one-sided, dotted with n;
@@ -192,27 +196,55 @@ The velocity prediction is unchanged: there is no no-slip, and the viscous term 
 
 A velocity refreshed from the vorticity (Biot-Savart knows nothing of the bodies) gets the bodies back by one more solve with no source. The domain manager keeps the bodies' boxes in the support, and GMRES warm-starts from the last sigma.
 
-### The test case: a vortex dipole meets a cylinder (2D)
+The status line gains `body_gmres` (GMRES iterations over the step's three solves), `body_un_max` and `body_un_rms` (the flow through the surface, n . (u + u_inf) over the crossings), and the plotfiles gain `body_psi` (threshold it at `body_psi <= 0` in VisIt to hide the inside). The divergence diagnostics skip the cells inside the bodies; outside them, next to a surface too, D u = 0 holds to the solver's tolerance.
 
-A Gaussian vortex pair (Gamma = 1, half-separation b = 0.5, core 0.1, from x = -1.5) travels in +x at about Gamma / (4 pi b) = 0.16 towards a cylinder of radius b at the origin, at Re = Gamma / nu = 4000 (`dipole_cylinder` in `InitialVorticity.H`, the active 2D case):
+### The 2D cases, and switching between them
+
+Both use the cylinder of diameter 1 at the origin (`cylinder_2d` in `InitialVorticity.H`). A case is two compiled-in choices that go together: the active 2D function in `initialVorticity()` (`InitialVorticity.H`) and the free stream (`FreestreamVelocity.H`). Rebuild after switching; every run prints the free stream it was built with.
+
+| case | `initialVorticity()` returns | `FreestreamVelocity.H` (2D) | inputs file |
+|---|---|---|---|
+| flow past the cylinder (active) | `cylinderFreestreamVorticity` | `Ux = 1.0` | `inputs_2d_cylinder_freestream` |
+| a vortex dipole meets the cylinder | `dipoleCylinderVorticity` | `Ux = 0.0` | `inputs_2d_dipole_cylinder` |
 
 ```bash
 cmake -B build_2d -S .. -DAMReX_SPACEDIM=2 -DAMReX_GPU_BACKEND=NONE && cmake --build build_2d -j 4
-cd NSE_test && mpiexec -n 4 ./nserun inputs_2d_dipole_cylinder | tee ./Logs/log.txt
+cd NSE_test && mpiexec -n 4 ./nserun inputs_2d_cylinder_freestream | tee ./Logs/log.txt
+```
 
+### Flow past the cylinder
+
+A uniform stream, U = 1 in +x, with no vorticity at t = 0, at Re = U D / nu = 200. The first projection turns the stream into potential flow around the cylinder; all vorticity after that comes from the wall. The search domain holds the wake to t = 30 (4 D upstream, 36 D downstream, 8 D to either side), at h = 0.02 and dt = 0.005. At Re 200 the stage integrating factor reaches 5 cells, hence `n_IF = 5` and `n_ghost = 5`. A coarse look first (h = 0.04):
+
+```bash
+mpiexec -n 4 ./nserun inputs_2d_cylinder_freestream n_cell_base="1000 400" set_dt_base=0.01 n_IF=4 n_ghost=4 n_ghost_max=5
+```
+
+What to expect, from that coarse run, which stays stable to t = 30:
+
+- **The start.** The first projection gives potential flow around the cylinder (flow through the wall 9e-4). The prediction then pushes the stream through the surface, and the flow through the wall jumps (max 1.55 near t = 0.5) before settling at an rms of about 0.05 (max about 0.2), with a spike at every velocity refresh (every 100 steps).
+- **A wake from a wall with no wall condition.** The wall sheds vorticity from the start, by the mechanism described for the dipole below, at a steady rate: each sign's circulation in the fluid grows at about 0.28 per unit time, to 9.8 at t = 30. Two shear layers leave the cylinder's shoulders and form a closed wake; it loses its symmetry after t = 20, and by t = 30 it has rolled up into an alternating street. That looks like the wake of a no-slip cylinder, but the shedding is set by the numerics (viscosity acting across the surface onto a fictitious interior), not by a wall condition.
+- **Cost.** 0.14 s a step at the start and 0.9 s at t = 20 to 30 on two ranks, as the wake grows; GMRES takes 48 to 53 iterations a step. The input's h = 0.02 starts at 0.17 s a step on two ranks and has only been run for 20 steps.
+
+### A vortex dipole meets the cylinder
+
+A Gaussian vortex pair (Gamma = 1, half-separation b = 0.5, core 0.1, from x = -1.5) travels in +x at about Gamma / (4 pi b) = 0.16 towards the cylinder (radius b), at Re = Gamma / nu = 4000:
+
+```bash
+mpiexec -n 4 ./nserun inputs_2d_dipole_cylinder
 ## a coarse look first: h = 0.02 and twice the step
 mpiexec -n 4 ./nserun inputs_2d_dipole_cylinder n_cell_base="400 400" set_dt_base=0.008
 ```
 
-The status line gains `body_gmres` (GMRES iterations over the step's three solves), `body_un_max` and `body_un_rms` (the flow through the surface, n . (u + u_inf) over the crossings), and the plotfiles gain `body_psi` (threshold it at `body_psi <= 0` in VisIt to hide the inside). The divergence diagnostics skip the cells inside the bodies; outside them, next to a surface too, D u = 0 holds to the solver's tolerance.
-
 What to expect, from a coarse run (h = 0.02, dt = 0.008) that stays stable to t = 20:
 
-- **Flow through the wall.** With `no_penetration` the smooth part is removed (rms 0.009 at t = 1.6, against 0.05 to 0.08 with `zero_gradient`). What is left is a pattern on the scale of the crossings: there are about twice as many crossings as markers, the rows are tested against the markers (Galerkin), and the viscous term, which crosses the surface, keeps feeding it at a rate proportional to invRe (with invRe = 0 it stays at the initial 1e-4). It follows the slip velocity: `body_un_max` is near 0.09 before the dipole arrives, peaks at 0.57 as it passes the cylinder (t = 5.8), and settles near 0.1.
-- **Vorticity shed by the slip wall.** u jumps across the surface (slip velocity outside, a fictitious one inside), and the curl puts that vortex sheet on the surface's nodes. The projection keeps it, the viscous and convective terms carry it into the fluid, so the slip wall sheds vorticity as a no-slip wall would, but at a rate set by the numerics: each sign's circulation in the fluid grows from 1.0 to 1.7 by t = 10 (1.0 throughout without the body). This secondary vorticity is why the dipole's vortices turn back from the cylinder by t = 12, as they would from a no-slip wall. Binding the sheet, or releasing it as the no-slip flux, needs jump corrections in the viscous and convective terms.
-- **Cost.** GMRES takes about 20 iterations a solve (55 to 61 a step). The body solve dominates the step: 0.25 s against 0.015 s without the body at 400^2 on two ranks, and about 1 s a step at the input's 800^2 early on (it grows with the support).
+- **Flow through the wall.** With `no_penetration` the smooth part is removed (rms 0.009 at t = 1.6, against 0.05 to 0.08 with `zero_gradient`). What is left is a pattern on the scale of the crossings: there are about twice as many crossings as markers, the rows are tested against the markers (Galerkin), and the viscous term, which crosses the surface, keeps feeding it at a rate proportional to invRe (with invRe = 0 it stays at the initial 1e-4). It follows the tangential velocity on the wall: `body_un_max` is near 0.09 before the dipole arrives, peaks at 0.57 as it passes the cylinder (t = 5.8), and settles near 0.1.
+- **Vorticity shed at the wall.** u jumps across the surface (the tangential velocity outside, a fictitious one inside), and the curl puts that vortex sheet on the surface's nodes. The projection keeps it, the viscous and convective terms carry it into the fluid, so the wall sheds vorticity as a no-slip wall would, but at a rate set by the numerics: each sign's circulation in the fluid grows from 1.0 to 1.7 by t = 10 (1.0 throughout without the body). This secondary vorticity is why the dipole's vortices turn back from the cylinder by t = 12, as they would from a no-slip wall.
+- **Refining does not remove it.** At t = 2.4, h = 0.02 and h = 0.01 shed the same vorticity into the fluid (0.0187 and 0.0188 of each sign), the vorticity inside the body does not shrink (0.071 and 0.090), and the rms flow through the wall is 0.021 and 0.023. The scheme converges to another problem: an impermeable surface coupled by viscosity to a fictitious interior. Removing it needs the body in the momentum equation (a surface force, or jump corrections in the viscous and convective terms), which is the next step.
+- **Cost.** GMRES takes about 20 iterations a solve (55 to 61 a step). The body solve dominates the step: 0.25 s against 0.015 s without the body at 400^2 on two ranks, and about 1 s a step at the input's 800^2 early on (it grows with the support). On one GPU (CUDA) the 800^2 run took about 0.45 s a step.
+- **A run past t = 20.** The 800^2 run, restarted at t = 20, blew up near t = 25.3: the flow through the wall rose from 0.04 to about 0.4 near t = 21.8 and stayed there, then the prediction's divergence grew and the fields went NaN. The cause is not identified yet.
 
-Limits: slip wall only, with the shedding above; static bodies; spheres (circles) only so far; run in 2D on CPUs only (the 3D build compiles, with no 3D case yet).
+Limits: no flow through the surface and nothing else (the shedding above); static bodies; spheres (circles) only so far; run in 2D only, on CPUs and on one GPU (the 3D build compiles, with no 3D case yet).
 
 ## Contributing to the code
 

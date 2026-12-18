@@ -1,0 +1,85 @@
+# 2D flow past a circular cylinder (a 2D build: -DAMReX_SPACEDIM=2)
+#
+# A uniform stream, U = 1 in +x, past a cylinder of diameter D = 1 at the origin, with no vorticity
+# at t = 0. Needs the 2D case cylinderFreestreamVorticity in InitialVorticity.H and Ux = 1 in
+# FreestreamVelocity.H (the run prints the free stream it was built with). The cylinder is felt
+# only through the projection (BodyProjection.H): no flow through its surface, nothing else, so
+# the first projection gives potential flow around it, and any vorticity comes from the wall.
+# Re = U D / nu = 200.
+#
+#   mpiexec -n 4 ./nserun inputs_2d_cylinder_freestream
+
+amrex.max_gpu_streams = 128
+
+# manual refinement parameter (sets n_cell = n_cell_base x refine_ratio)
+refine_ratio = 1
+
+# grid: h = 0.02 (D / h = 50). The search domain holds the wake to t = 30: 4 D upstream, 36 D
+# downstream, 8 D to either side; the solve runs on the snug domain inside it
+n_cell_base = 2000 800
+max_grid_size = 32 32
+search_domain_lo = -4.0 -8.0
+search_domain_hi = 36.0 8.0
+
+search_to_fine_refine_ratio = 4
+n_ghost = 5 # must be >= 2, and >= n_IF
+n_ghost_max = 6
+n_IF = 5     # at Re 200 the stage integrating factor reaches 5 cells (alpha = nu dt / 2 h^2 = 0.031)
+n_comp = 1
+regrid_int = 100
+n_buffer_box = 2
+n_shed_box = 1
+
+# time: potential flow peaks at 2U on the cylinder's shoulders, so dt = 0.005 keeps 2U dt / h at
+# 0.5; the stream crosses one diameter every 200 steps
+max_steps = -1
+t_start = 0.0
+t_stop = 30.0
+set_dt_base = 0.005
+cfl = 0.5                       # not used
+
+invRe = 5.0e-3                  # Re = U D / nu = 200
+support_threshold = 1.0e-7
+int_fact_threshold = 1.0e-10
+
+n_lookup = 32                   # the 2D LGF table
+
+# Poisson backend (see Src/LGF_core/LGFSolverFactory.H)
+# lgf.solver = fft              # fft | fmm | direct
+
+# no tracked interfaces in this case
+track_interface = false
+
+# the immersed bodies (the active case in ImmersedBodies.H) and the wall condition of the
+# projection: no_penetration (u . n = 0 on the surface; the tangential velocity is left free) or
+# zero_gradient (d dhat / dn = 0: the predicted flow through the surface is kept)
+immersed_body = true
+immersed_body_bc = no_penetration
+
+# their sharp-interface solve (Src/LGF_sharp_int/SharpInterfaceConfig.H for the rest)
+interface.row_scale_probes = 1
+interface.gmres_tol = 1.0e-10
+interface.gmres_verbose = 0
+
+write_plot = true
+plot_int = 200                  # every time unit
+plot_pressure = true
+plot_only_support = true
+plot_dense = false
+plot_dense_int = 100
+plot_regrid = false
+n_files_per_MF = 32
+plot_dir = "./Results"
+plot_prefix = "/plt"
+
+write_chk = true
+start_from_chk = false
+chk_int = 1000
+chk_dir = "./Checkpoints/main"
+altchk_dir = "./Checkpoints/alt"
+chk_prefix = "/chk"
+
+write_log = true
+log_int = 1
+log_dir = "./Logs"
+log_prefix = "/log.txt"
