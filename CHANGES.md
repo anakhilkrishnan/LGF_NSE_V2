@@ -1,7 +1,8 @@
 # The body projection's vorticity: a curl-free form of the gradient correction, and a refresh check
 
 18 December 2026, branch `feat/nse-body-projection`, written by Claude. Details, derivation and every
-number: `Body_Projection_Vorticity.md`. The defaults are unchanged.
+number: `Body_Projection_Vorticity.md` (Appendix A: the derivation with forward Euler and L&C's
+operators). The defaults are unchanged.
 
 **What was tested.** The h = 0.005, Re 500 flow past the cylinder blew up at t = 0.29 (step 147).
 The question: does the no-penetration projection write vorticity, and do the velocity refreshes
